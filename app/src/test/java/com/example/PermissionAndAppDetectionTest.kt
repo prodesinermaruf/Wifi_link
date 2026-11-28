@@ -1,0 +1,847 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.data.PreferencesRepository
+import com.example.core.data.TrustedPeerEntity
+import com.example.core.data.TrustedPeerStore
+import com.example.core.model.ActiveAppInfo
+import com.example.core.model.AppControlSupport
+import com.example.core.model.AudioFramePacket
+import com.example.core.model.AudioSourceMode
+import com.example.core.model.ConnectionState
+import com.example.core.model.ControlMessage
+import com.example.core.model.DevicePlatform
+import com.example.core.model.FileTransferDirection
+import com.example.core.model.InstalledAppSummary
+import com.example.core.model.PermissionGrantStatus
+import com.example.core.model.RemoteFileAction
+import com.example.core.model.StreamQualityPreset
+import com.example.core.model.SystemActionType
+import com.example.core.model.TrustDuration
+import com.example.core.model.WiFiLinkPermissionKind
+import com.example.core.model.WireCodec
+import com.example.core.model.WirePacket
+import com.example.controller.WavAudioRecorder
+import com.example.core.network.ReconnectionPolicy
+import com.example.core.network.WiFiLinkClient
+import com.example.core.network.WiFiLinkServer
+import com.example.core.permissions.PermissionStatusMonitor
+import com.example.core.permissions.PermissionSystemInspector
+import com.example.core.security.CryptoIdentityManager
+import com.example.host.ActiveAppMonitor
+import com.example.host.DeviceManagementHelper
+import com.example.host.TransferSourceFile
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.ConcurrentHashMap
+
+private class FakePermissionInspector(
+    initial: Map<WiFiLinkPermissionKind, Boolean> = emptyMap(),
+) : PermissionSystemInspector {
+    val map = initial.toMutableMap()
+    override fun isGranted(kind: WiFiLinkPermissionKind): Boolean = map[kind] ?: false
+}
+
+private class LoopbackTrustStore : TrustedPeerStore {
+    private val map = ConcurrentHashMap<String, TrustedPeerEntity>()
+
+    override suspend fun getPeer(peerId: String): TrustedPeerEntity? = map[peerId]
+
+    override suspend fun isTrustedAndValid(peerId: String, fingerprint: String): Boolean {
+        val peer = map[peerId] ?: return false
+        return !peer.isRevoked && peer.fingerprint.equals(fingerprint, ignoreCase = true)
+    }
+
+    override suspend fun saveTrustedPeer(
+        peerId: String,
+        deviceName: String,
+        platform: DevicePlatform,
+        fingerprint: String,
+        host: String,
+        port: Int,
+        duration: TrustDuration,
+    ): TrustedPeerEntity {
+        val now = System.currentTimeMillis()
+        val entity = TrustedPeerEntity(
+            peerId = peerId,
+            deviceName = deviceName,
+            platform = platform.name,
+            fingerprint = fingerprint,
+            lastHost = host,
+            lastPort = port,
+            trustDuration = duration.name,
+            trustedAtMs = now,
+            expiresAtMs = duration.durationMs?.let { now + it },
+            isRevoked = false,
+            lastConnectedMs = now,
+        )
+        map[peerId] = entity
+        return entity
+    }
+
+    override suspend fun touchLastConnected(peerId: String, host: String, port: Int) = Unit
+    override suspend fun revokePeer(peerId: String) = Unit
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PermissionAndAppDetectionTest {
+    private lateinit var context: Context
+    private lateinit var prefs: PreferencesRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        prefs = PreferencesRepository(context, CryptoIdentityManager())
+        runBlocking {
+            prefs.setPermissionSetupCompleted(false)
+            prefs.removeEverGrantedPermissions(WiFiLinkPermissionKind.entries.map { it.name }.toSet())
+        }
+    }
+
+    @After
+    fun tearDown() {
+        runBlocking {
+            prefs.setPermissionSetupCompleted(false)
+            prefs.removeEverGrantedPermissions(WiFiLinkPermissionKind.entries.map { it.name }.toSet())
+        }
+    }
+
+    @Test
+    fun `permission monitor persists grants, completes setup, and flags revocations`() = runBlocking {
+        val inspector = FakePermissionInspector(
+            mapOf(
+                WiFiLinkPermissionKind.NOTIFICATIONS to true,
+                WiFiLinkPermissionKind.CAMERA to false,
+                WiFiLinkPermissionKind.ACCESSIBILITY to true,
+                WiFiLinkPermissionKind.USAGE_STATS to false,
+                WiFiLinkPermissionKind.SCREEN_CAPTURE to false,
+            ),
+        )
+        val monitor = PermissionStatusMonitor(prefs, inspector)
+
+        val initial = monitor.recheckPermissions()
+        assertFalse(initial.setupAcknowledged)
+        assertFalse(initial.hasRevocationWarning)
+        assertFalse(initial.allRequiredPermissionsGranted)
+        assertEquals(PermissionGrantStatus.GRANTED, initial.stateFor(WiFiLinkPermissionKind.NOTIFICATIONS)?.status)
+        assertEquals(PermissionGrantStatus.GRANTED, initial.stateFor(WiFiLinkPermissionKind.ACCESSIBILITY)?.status)
+        assertEquals(PermissionGrantStatus.NOT_REQUESTED, initial.stateFor(WiFiLinkPermissionKind.CAMERA)?.status)
+
+        val completed = monitor.markSetupCompleted()
+        assertTrue(completed.setupAcknowledged)
+        assertEquals(PermissionGrantStatus.DENIED, completed.stateFor(WiFiLinkPermissionKind.CAMERA)?.status)
+        assertFalse(completed.allRequiredPermissionsGranted)
+
+        // Granting all 5 persistent permissions unlocks app immediately even with Screen Capture OFF
+        inspector.map[WiFiLinkPermissionKind.CAMERA] = true
+        inspector.map[WiFiLinkPermissionKind.USAGE_STATS] = true
+        inspector.map[WiFiLinkPermissionKind.MICROPHONE] = true
+        val withoutScreenCapture = monitor.recheckPermissions()
+        assertTrue(withoutScreenCapture.allRequiredPermissionsGranted)
+        assertFalse(WiFiLinkPermissionKind.SCREEN_CAPTURE.isRequiredToOpenApp)
+        assertFalse(WiFiLinkPermissionKind.SCREEN_CAPTURE.isRequiredForHost)
+
+        // Simulate Android revoking or resetting Accessibility permission externally
+        inspector.map[WiFiLinkPermissionKind.ACCESSIBILITY] = false
+        val afterRevoke = monitor.recheckPermissions()
+        assertFalse(afterRevoke.allRequiredPermissionsGranted)
+        assertTrue(afterRevoke.hasRevocationWarning)
+        assertTrue(WiFiLinkPermissionKind.ACCESSIBILITY in afterRevoke.revokedPermissions)
+        assertEquals(PermissionGrantStatus.REVOKED, afterRevoke.stateFor(WiFiLinkPermissionKind.ACCESSIBILITY)?.status)
+
+        // Re-granting automatically clears revocation warning
+        inspector.map[WiFiLinkPermissionKind.ACCESSIBILITY] = true
+        val restored = monitor.recheckPermissions()
+        assertTrue(restored.allRequiredPermissionsGranted)
+        assertFalse(restored.hasRevocationWarning)
+        assertEquals(PermissionGrantStatus.GRANTED, restored.stateFor(WiFiLinkPermissionKind.ACCESSIBILITY)?.status)
+
+        // Screen Capture toggled false still keeps allRequiredPermissionsGranted true
+        inspector.map[WiFiLinkPermissionKind.SCREEN_CAPTURE] = false
+        assertTrue(monitor.recheckPermissions().allRequiredPermissionsGranted)
+
+        // Revoking again and dismissing clears warning cleanly
+        inspector.map[WiFiLinkPermissionKind.NOTIFICATIONS] = false
+        assertTrue(monitor.recheckPermissions().hasRevocationWarning)
+        val dismissed = monitor.acknowledgeRevocations()
+        assertFalse(dismissed.hasRevocationWarning)
+    }
+
+    @Test
+    fun `active app monitor filters transient IMEs and classifies protected vs supported apps honestly`() {
+        assertTrue(ActiveAppMonitor.isIgnoredTransientWindow("com.google.android.inputmethod.latin", "LatinIME"))
+        assertTrue(ActiveAppMonitor.isIgnoredTransientWindow("com.example.app", "android.widget.Toast"))
+        assertFalse(ActiveAppMonitor.isIgnoredTransientWindow("com.android.chrome", "org.chromium.chrome.browser.ChromeTabbedActivity"))
+
+        val baseApp = ActiveAppInfo(
+            packageName = "com.android.chrome",
+            appName = "Chrome",
+            activityName = "org.chromium.chrome.browser.ChromeTabbedActivity",
+        )
+        val supported = ActiveAppMonitor.classifyControlSupport(baseApp, isAccessibilityEnabled = true)
+        assertEquals(AppControlSupport.SUPPORTED_FULL_CONTROL, supported.controlSupport)
+        assertTrue(supported.canInjectInput)
+
+        val noAccessibility = ActiveAppMonitor.classifyControlSupport(baseApp, isAccessibilityEnabled = false)
+        assertEquals(AppControlSupport.DETECTED_UNSUPPORTED, noAccessibility.controlSupport)
+        assertFalse(noAccessibility.canInjectInput)
+
+        val permDialog = ActiveAppInfo(
+            packageName = "com.android.permissioncontroller",
+            appName = "Permission Controller",
+            activityName = "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+        )
+        val protectedRes = ActiveAppMonitor.classifyControlSupport(permDialog, isAccessibilityEnabled = true)
+        assertEquals(AppControlSupport.DETECTED_PROTECTED, protectedRes.controlSupport)
+        assertFalse(protectedRes.canInjectInput)
+
+        val monitor = ActiveAppMonitor(context)
+        val changes = mutableListOf<ActiveAppInfo>()
+        monitor.setOnActiveAppChangedListener { changes += it }
+
+        // Transient keyboard must NOT overwrite active app
+        monitor.refreshFromAccessibilityWindow("com.google.android.inputmethod.latin", "InputService", true)
+        assertNull(monitor.activeApp.value)
+
+        // Switching app fires change callback once and ignores duplicates
+        monitor.refreshFromAccessibilityWindow("com.example.demo", "com.example.demo.MainActivity", true)
+        monitor.refreshFromAccessibilityWindow("com.example.demo", "com.example.demo.MainActivity", true)
+        assertEquals(1, changes.size)
+        assertEquals("com.example.demo", monitor.activeApp.value?.packageName)
+        assertEquals(".MainActivity", monitor.activeApp.value?.shortActivityName)
+    }
+
+    @Test
+    fun `host active app status streams live to connected controller over TLS`() = runBlocking {
+        val crypto = CryptoIdentityManager()
+        val hostIdentity = crypto.generateIdentity("host-app-id")
+        val ctrlIdentity = crypto.generateIdentity("ctrl-app-id")
+
+        val server = WiFiLinkServer(crypto, LoopbackTrustStore())
+        val port = server.start(hostIdentity, "Host Device", DevicePlatform.ANDROID_PHONE, preferredPort = 0)
+        assertNotNull(port)
+
+        val initialApp = ControlMessage.ActiveAppStatus(
+            packageName = "com.example.notes",
+            appName = "Notes",
+            activityName = "com.example.notes.EditorActivity",
+            controlSupport = AppControlSupport.SUPPORTED_FULL_CONTROL,
+            controlNote = "Touch and keyboard ready",
+            detectedVia = "Accessibility Window",
+        )
+        server.configureCallbacks(
+            isScreenSharingActive = { false },
+            isRemoteInputReady = { true },
+            activeAppProvider = { initialApp },
+            onInputCommand = {},
+            onStreamControl = {},
+        )
+
+        val client = WiFiLinkClient(
+            cryptoManager = crypto,
+            trustedPeerRepository = LoopbackTrustStore(),
+            reconnectionPolicy = ReconnectionPolicy(initialDelayMs = 100L, jitterFraction = 0.0),
+        )
+
+        try {
+            client.connect(
+                identity = ctrlIdentity,
+                localDeviceName = "Controller Tab",
+                localPlatform = DevicePlatform.ANDROID_DEX,
+                qualityPreset = StreamQualityPreset.LOW_LATENCY_720P,
+                target = WiFiLinkClient.TargetSpec(
+                    peerId = hostIdentity.peerId,
+                    peerName = "Host Device",
+                    platform = DevicePlatform.ANDROID_PHONE,
+                    host = "127.0.0.1",
+                    port = port!!,
+                    expectedFingerprint = hostIdentity.fingerprint,
+                    pinCode = server.currentPin(),
+                    trustDuration = TrustDuration.TWENTY_FOUR_HOURS,
+                ),
+            )
+
+            repeat(50) {
+                server.pendingPairing.value?.let { pending ->
+                    server.approvePendingPairing(pending.peerId, TrustDuration.TWENTY_FOUR_HOURS)
+                    return@repeat
+                }
+                delay(40)
+            }
+
+            repeat(50) {
+                if (client.state.value is ConnectionState.Connected &&
+                    client.activeRemoteApp.value?.packageName == "com.example.notes"
+                ) {
+                    return@repeat
+                }
+                delay(40)
+            }
+
+            assertEquals("Notes", client.activeRemoteApp.value?.appName)
+            assertEquals("com.example.notes", client.activeRemoteApp.value?.packageName)
+
+            // Simulate user opening another app on Host
+            server.sendActiveAppStatus(
+                ControlMessage.ActiveAppStatus(
+                    packageName = "com.android.settings",
+                    appName = "Settings",
+                    activityName = "com.android.settings.Settings",
+                    controlSupport = AppControlSupport.SUPPORTED_FULL_CONTROL,
+                    controlNote = "Touch and navigation active",
+                    detectedVia = "Accessibility Window",
+                ),
+            )
+
+            repeat(40) {
+                if (client.activeRemoteApp.value?.packageName == "com.android.settings") return@repeat
+                delay(40)
+            }
+            assertEquals("Settings", client.activeRemoteApp.value?.appName)
+            assertEquals("com.android.settings", client.activeRemoteApp.value?.packageName)
+        } finally {
+            client.disconnect("Test done")
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `device management helper handles safe file operations and blocks traversal`() {
+        val initial = DeviceManagementHelper.listFiles(context)
+        assertTrue(initial.entries.any { it.name == "WiFiLink_Shared_Info.txt" })
+
+        val (afterFolder, _) = DeviceManagementHelper.performFileAction(
+            context,
+            ControlMessage.FileActionRequest(
+                action = RemoteFileAction.CREATE_FOLDER,
+                relativePath = "",
+                argument = "FamilyDocs",
+            ),
+        )
+        assertTrue(afterFolder.entries.any { it.name == "FamilyDocs" && it.isDirectory })
+
+        val (afterNote, _) = DeviceManagementHelper.performFileAction(
+            context,
+            ControlMessage.FileActionRequest(
+                action = RemoteFileAction.CREATE_NOTE,
+                relativePath = "FamilyDocs",
+                argument = "house_rules\nBedtime at 9 PM",
+            ),
+        )
+        assertTrue(afterNote.entries.any { it.name == "house_rules.txt" })
+
+        val (_, preview) = DeviceManagementHelper.performFileAction(
+            context,
+            ControlMessage.FileActionRequest(
+                action = RemoteFileAction.PREVIEW_TEXT,
+                relativePath = "FamilyDocs/house_rules.txt",
+            ),
+        )
+        assertEquals("Bedtime at 9 PM", preview?.textPreview)
+
+        // Path traversal must be rejected safely
+        val (_, traversalPreview) = DeviceManagementHelper.performFileAction(
+            context,
+            ControlMessage.FileActionRequest(
+                action = RemoteFileAction.PREVIEW_TEXT,
+                relativePath = "../../etc/passwd",
+            ),
+        )
+        assertNotNull(traversalPreview?.error)
+
+        // Clean up created folder
+        val (afterDelete, _) = DeviceManagementHelper.performFileAction(
+            context,
+            ControlMessage.FileActionRequest(
+                action = RemoteFileAction.DELETE,
+                relativePath = "FamilyDocs",
+            ),
+        )
+        assertFalse(afterDelete.entries.any { it.name == "FamilyDocs" })
+    }
+
+    @Test
+    fun `wire codec roundtrips management payloads cleanly`() {
+        val out = java.io.ByteArrayOutputStream()
+        val dataOut = java.io.DataOutputStream(out)
+
+        val appsMsg = ControlMessage.InstalledAppsResponse(
+            apps = listOf(
+                InstalledAppSummary(
+                    packageName = "com.example.reader",
+                    appName = "Reader",
+                    isSystemApp = false,
+                    dailyMinutesUsed = 42,
+                ),
+            ),
+        )
+        val policy = ControlMessage.ScreenTimePolicy(
+            dailyLimitMinutes = 90,
+            downtimeEnabled = true,
+            blockedPackages = listOf("com.example.game"),
+        )
+        WireCodec.writeControl(dataOut, appsMsg)
+        WireCodec.writeControl(dataOut, policy)
+
+        val dataIn = java.io.DataInputStream(java.io.ByteArrayInputStream(out.toByteArray()))
+        val decodedApps = (WireCodec.readPacket(dataIn) as com.example.core.model.WirePacket.Control).message
+            as ControlMessage.InstalledAppsResponse
+        assertEquals(1, decodedApps.apps.size)
+        assertEquals("Reader", decodedApps.apps.first().appName)
+        assertEquals(42, decodedApps.apps.first().dailyMinutesUsed)
+
+        val decodedPolicy = (WireCodec.readPacket(dataIn) as com.example.core.model.WirePacket.Control).message
+            as ControlMessage.ScreenTimePolicy
+        assertEquals(90, decodedPolicy.dailyLimitMinutes)
+        assertTrue(decodedPolicy.downtimeEnabled)
+        assertEquals(listOf("com.example.game"), decodedPolicy.blockedPackages)
+    }
+
+    @Test
+    fun `same LAN peer auto-connects with infinite trust when autoAcceptSameLan is enabled`() = runBlocking {
+        val crypto = CryptoIdentityManager()
+        val hostIdentity = crypto.generateIdentity("host-lan-id")
+        val ctrlIdentity = crypto.generateIdentity("ctrl-lan-id")
+
+        val hostTrustStore = LoopbackTrustStore()
+        val clientTrustStore = LoopbackTrustStore()
+
+        val server = WiFiLinkServer(crypto, hostTrustStore)
+        server.setAutoAcceptSameLan(true)
+        val port = server.start(hostIdentity, "Host Phone", DevicePlatform.ANDROID_PHONE, preferredPort = 0)
+        assertNotNull(port)
+
+        val client = WiFiLinkClient(
+            cryptoManager = crypto,
+            trustedPeerRepository = clientTrustStore,
+            reconnectionPolicy = ReconnectionPolicy(initialDelayMs = 100L, jitterFraction = 0.0),
+        )
+
+        try {
+            client.connect(
+                identity = ctrlIdentity,
+                localDeviceName = "Controller Phone",
+                localPlatform = DevicePlatform.ANDROID_PHONE,
+                qualityPreset = StreamQualityPreset.AUTO_ADAPTIVE,
+                target = WiFiLinkClient.TargetSpec(
+                    peerId = hostIdentity.peerId,
+                    peerName = "Host Phone",
+                    platform = DevicePlatform.ANDROID_PHONE,
+                    host = "127.0.0.1",
+                    port = port!!,
+                    expectedFingerprint = hostIdentity.fingerprint,
+                    pinCode = null,
+                    trustDuration = TrustDuration.UNTIL_REVOKED,
+                ),
+            )
+
+            repeat(60) {
+                if (client.state.value is ConnectionState.Connected) return@repeat
+                delay(40)
+            }
+
+            assertTrue("Expected auto-connected state over loopback LAN", client.state.value is ConnectionState.Connected)
+            assertNull("Host must NOT prompt for manual pairing when autoAcceptSameLan is true", server.pendingPairing.value)
+
+            val savedOnHost = hostTrustStore.getPeer(ctrlIdentity.peerId)
+            assertNotNull(savedOnHost)
+            assertEquals(TrustDuration.UNTIL_REVOKED.name, savedOnHost!!.trustDuration)
+            assertNull("Infinite access must have null expiresAtMs", savedOnHost.expiresAtMs)
+
+            val savedOnClient = clientTrustStore.getPeer(hostIdentity.peerId)
+            assertNotNull(savedOnClient)
+            assertEquals(TrustDuration.UNTIL_REVOKED.name, savedOnClient!!.trustDuration)
+            assertNull(savedOnClient.expiresAtMs)
+        } finally {
+            client.disconnect("Test done")
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `preferences repository defaults to infinite access, auto-connect, and auto-host`() = runBlocking {
+        val current = prefs.preferencesFlow.first()
+        assertEquals(TrustDuration.UNTIL_REVOKED, current.defaultTrustDuration)
+        assertTrue(current.autoReconnectTrusted)
+        assertTrue(current.autoConnectSameLan)
+        assertTrue(current.autoStartHostOnAdvancedLogin)
+        assertTrue(current.screenTimeUnlimited)
+    }
+
+    @Test
+    fun `wire codec roundtrips power, volume, and file transfer control payloads`() {
+        val out = java.io.ByteArrayOutputStream()
+        val dataOut = java.io.DataOutputStream(out)
+
+        WireCodec.writeControl(dataOut, ControlMessage.InputSystemAction(SystemActionType.POWER_DIALOG))
+        WireCodec.writeControl(dataOut, ControlMessage.InputSystemAction(SystemActionType.VOLUME_UP))
+        WireCodec.writeControl(dataOut, ControlMessage.InputSystemAction(SystemActionType.VOLUME_DOWN))
+        WireCodec.writeControl(dataOut, ControlMessage.FileDownloadRequest("notes/hello.txt"))
+        WireCodec.writeControl(
+            dataOut,
+            ControlMessage.FileTransferStart(
+                transferId = "tx-1",
+                fileName = "hello.txt",
+                destinationDirPath = "notes",
+                totalBytes = 5L,
+                mimeType = "text/plain",
+            ),
+        )
+        WireCodec.writeControl(
+            dataOut,
+            ControlMessage.FileTransferChunk(
+                transferId = "tx-1",
+                chunkIndex = 0,
+                dataBase64 = "aGVsbG8=",
+            ),
+        )
+        WireCodec.writeControl(
+            dataOut,
+            ControlMessage.FileTransferComplete(
+                transferId = "tx-1",
+                success = true,
+            ),
+        )
+
+        val dataIn = java.io.DataInputStream(java.io.ByteArrayInputStream(out.toByteArray()))
+        fun nextMsg(): ControlMessage = (WireCodec.readPacket(dataIn) as com.example.core.model.WirePacket.Control).message
+
+        assertEquals(SystemActionType.POWER_DIALOG, (nextMsg() as ControlMessage.InputSystemAction).action)
+        assertEquals(SystemActionType.VOLUME_UP, (nextMsg() as ControlMessage.InputSystemAction).action)
+        assertEquals(SystemActionType.VOLUME_DOWN, (nextMsg() as ControlMessage.InputSystemAction).action)
+        assertEquals("notes/hello.txt", (nextMsg() as ControlMessage.FileDownloadRequest).relativePath)
+        val start = nextMsg() as ControlMessage.FileTransferStart
+        assertEquals("hello.txt", start.fileName)
+        assertEquals(5L, start.totalBytes)
+        val chunk = nextMsg() as ControlMessage.FileTransferChunk
+        assertEquals("aGVsbG8=", chunk.dataBase64)
+        val done = nextMsg() as ControlMessage.FileTransferComplete
+        assertTrue(done.success)
+    }
+
+    @Test
+    fun `client uploads file to host and downloads file back over TLS`() = runBlocking {
+        val crypto = CryptoIdentityManager()
+        val hostIdentity = crypto.generateIdentity("host-tx-id")
+        val ctrlIdentity = crypto.generateIdentity("ctrl-tx-id")
+
+        val downloadOutFile = java.io.File(context.cacheDir, "downloaded_test_transfer.txt")
+        downloadOutFile.delete()
+
+        val server = WiFiLinkServer(crypto, LoopbackTrustStore())
+        server.setAutoAcceptSameLan(true)
+        val port = server.start(hostIdentity, "Host Storage", DevicePlatform.ANDROID_PHONE, preferredPort = 0)
+        assertNotNull(port)
+
+        server.configureCallbacks(
+            isScreenSharingActive = { false },
+            isRemoteInputReady = { true },
+            fileListProvider = { rel -> DeviceManagementHelper.listFiles(context, rel) },
+            fileActionHandler = { req -> DeviceManagementHelper.performFileAction(context, req) },
+            fileDownloadStreamProvider = { rel -> DeviceManagementHelper.openEntryInputStream(context, rel) },
+            fileUploadDestinationProvider = { dir, name, mime ->
+                DeviceManagementHelper.createTransferDestination(context, dir, name, mime)
+            },
+            onInputCommand = {},
+            onStreamControl = {},
+        )
+
+        val client = WiFiLinkClient(
+            cryptoManager = crypto,
+            trustedPeerRepository = LoopbackTrustStore(),
+            reconnectionPolicy = ReconnectionPolicy(initialDelayMs = 100L, jitterFraction = 0.0),
+        )
+        client.configureFileTransfer(
+            downloadDestinationFactory = { fileName, _ ->
+                com.example.host.TransferDestinationFile(
+                    fileName = fileName,
+                    outputStream = downloadOutFile.outputStream(),
+                    displayLocation = downloadOutFile.absolutePath,
+                )
+            },
+            onLocalFileSaved = {},
+        )
+
+        val payloadBytes = "WiFiLink Encrypted Storage Transfer Payload 12345".encodeToByteArray()
+        val uploadedName = "tx_roundtrip.txt"
+        try {
+            client.connect(
+                identity = ctrlIdentity,
+                localDeviceName = "Controller Phone",
+                localPlatform = DevicePlatform.ANDROID_PHONE,
+                qualityPreset = StreamQualityPreset.LOW_LATENCY_720P,
+                target = WiFiLinkClient.TargetSpec(
+                    peerId = hostIdentity.peerId,
+                    peerName = "Host Storage",
+                    platform = DevicePlatform.ANDROID_PHONE,
+                    host = "127.0.0.1",
+                    port = port!!,
+                    expectedFingerprint = hostIdentity.fingerprint,
+                    pinCode = null,
+                    trustDuration = TrustDuration.UNTIL_REVOKED,
+                ),
+            )
+
+            repeat(50) {
+                if (client.state.value is ConnectionState.Connected) return@repeat
+                delay(40)
+            }
+            assertTrue(client.state.value is ConnectionState.Connected)
+
+            // 1. Upload local stream to Host
+            client.uploadFile(
+                source = TransferSourceFile(
+                    fileName = uploadedName,
+                    totalBytes = payloadBytes.size.toLong(),
+                    mimeType = "text/plain",
+                    inputStream = java.io.ByteArrayInputStream(payloadBytes),
+                ),
+                destinationDirPath = "",
+            )
+
+            repeat(60) {
+                val tx = client.fileTransferState.value
+                val hostHasFile = client.remoteFileList.value?.entries?.any { it.name == uploadedName } == true
+                if (tx?.direction == FileTransferDirection.UPLOAD && tx.isComplete && hostHasFile) {
+                    return@repeat
+                }
+                delay(40)
+            }
+            assertTrue(client.fileTransferState.value?.isComplete == true)
+            assertNull(client.fileTransferState.value?.errorMessage)
+            assertTrue(
+                "Host should list uploaded file cleanly",
+                DeviceManagementHelper.listFiles(context).entries.any { it.name == uploadedName },
+            )
+
+            // 2. Download the file back from Host to Client
+            client.clearFileTransferState()
+            client.requestDownload(uploadedName, uploadedName)
+
+            repeat(60) {
+                val tx = client.fileTransferState.value
+                if (tx?.direction == FileTransferDirection.DOWNLOAD && tx.isComplete) {
+                    return@repeat
+                }
+                delay(40)
+            }
+            val dlTx = client.fileTransferState.value
+            assertNotNull(dlTx)
+            assertEquals(FileTransferDirection.DOWNLOAD, dlTx?.direction)
+            assertTrue(dlTx?.isComplete == true)
+            assertNull(dlTx?.errorMessage)
+            assertTrue(downloadOutFile.exists())
+            assertEquals(payloadBytes.decodeToString(), downloadOutFile.readText())
+        } finally {
+            DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(RemoteFileAction.DELETE, uploadedName),
+            )
+            downloadOutFile.delete()
+            client.disconnect("Test done")
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `wire codec encodes and decodes audio control status audio frames and volume mute`() {
+        val out = java.io.ByteArrayOutputStream()
+        val dataOut = java.io.DataOutputStream(out)
+        val pcmSample = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x10, 0x20)
+
+        WireCodec.writeControl(dataOut, ControlMessage.InputSystemAction(SystemActionType.VOLUME_MUTE))
+        WireCodec.writeControl(
+            dataOut,
+            ControlMessage.AudioStreamControl(enabled = true, source = AudioSourceMode.DEVICE_PLAYBACK),
+        )
+        WireCodec.writeControl(
+            dataOut,
+            ControlMessage.AudioStreamStatus(active = true, source = AudioSourceMode.MICROPHONE, sampleRateHz = 24_000, channels = 1),
+        )
+        WireCodec.writeAudioFrame(
+            dataOut,
+            AudioFramePacket(ptsUs = 123456L, sampleRateHz = 24_000, channels = 1, data = pcmSample),
+        )
+
+        val dataIn = java.io.DataInputStream(java.io.ByteArrayInputStream(out.toByteArray()))
+        val p1 = WireCodec.readPacket(dataIn) as WirePacket.Control
+        assertEquals(SystemActionType.VOLUME_MUTE, (p1.message as ControlMessage.InputSystemAction).action)
+
+        val p2 = WireCodec.readPacket(dataIn) as WirePacket.Control
+        val ctrl = p2.message as ControlMessage.AudioStreamControl
+        assertTrue(ctrl.enabled)
+        assertEquals(AudioSourceMode.DEVICE_PLAYBACK, ctrl.source)
+
+        val p3 = WireCodec.readPacket(dataIn) as WirePacket.Control
+        val status = p3.message as ControlMessage.AudioStreamStatus
+        assertTrue(status.active)
+        assertEquals(AudioSourceMode.MICROPHONE, status.source)
+
+        val p4 = WireCodec.readPacket(dataIn) as WirePacket.Audio
+        assertEquals(123456L, p4.frame.ptsUs)
+        assertEquals(24_000, p4.frame.sampleRateHz)
+        assertEquals(1, p4.frame.channels)
+        assertTrue(pcmSample.contentEquals(p4.frame.data))
+    }
+
+    @Test
+    fun `wav audio recorder writes valid RIFF WAVE file and lists recording`() {
+        val recFile = WavAudioRecorder.createRecordingFile(context, nowMs = 1_700_000_000_000L)
+        recFile.delete()
+        val recorder = WavAudioRecorder()
+        try {
+            recorder.start(recFile, sampleRateHz = 24_000, channels = 1)
+            // Write 48,000 bytes = 1.0 second of 24kHz 16-bit mono PCM
+            val oneSecondPcm = ByteArray(48_000) { (it % 127).toByte() }
+            recorder.writePcm(oneSecondPcm)
+            val item = recorder.stop()
+            assertNotNull(item)
+            assertTrue(recFile.exists())
+            assertEquals(44L + 48_000L, recFile.length())
+            assertEquals(1000L, item?.durationMs)
+
+            val bytes = recFile.readBytes()
+            assertEquals("RIFF", bytes.copyOfRange(0, 4).decodeToString())
+            assertEquals("WAVE", bytes.copyOfRange(8, 12).decodeToString())
+            assertEquals("data", bytes.copyOfRange(36, 40).decodeToString())
+            assertTrue(WavAudioRecorder.listRecordings(context).any { it.name == recFile.name })
+        } finally {
+            WavAudioRecorder.deleteRecording(recFile.absolutePath)
+        }
+    }
+
+    @Test
+    fun `entire screen capture intent builder produces default-display screen capture intent`() {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+        val intent = com.example.ui.components.createEntireScreenCaptureIntent(mpm)
+        assertNotNull(intent)
+        assertTrue(intent.component != null || intent.action != null)
+    }
+
+    @Test
+    fun `wire codec roundtrips accessibility jpeg mirror frame and streams over TLS without media projection`() = runBlocking {
+        val nodes = listOf(
+            com.example.host.AccessibilityNodeVisual(
+                boundsInScreen = android.graphics.Rect(40, 120, 680, 260),
+                label = "Search Apps",
+                isClickable = true,
+                isEditable = true,
+                isScrollable = false,
+                isFocused = false,
+                depth = 2,
+            ),
+            com.example.host.AccessibilityNodeVisual(
+                boundsInScreen = android.graphics.Rect(80, 320, 640, 440),
+                label = "Open Browser",
+                isClickable = true,
+                isEditable = false,
+                isScrollable = false,
+                isFocused = false,
+                depth = 2,
+            ),
+        )
+        val packet = com.example.host.AccessibilityScreenRenderer.renderNodeTreeToPacket(
+            screenWidth = 720,
+            screenHeight = 1280,
+            nodes = nodes,
+            activePackageLabel = "com.android.launcher",
+            isSecureWindow = false,
+            maxDimension = 720,
+        )
+        assertTrue((packet.flags and com.example.core.model.VideoFramePacket.FLAG_JPEG_IMAGE) != 0)
+        assertTrue(packet.data.size > 100)
+        assertEquals(0xFF, packet.data[0].toInt() and 0xFF)
+        assertEquals(0xD8, packet.data[1].toInt() and 0xFF)
+
+        val out = java.io.ByteArrayOutputStream()
+        WireCodec.writeVideoFrame(java.io.DataOutputStream(out), packet)
+        val decoded = WireCodec.readPacket(
+            java.io.DataInputStream(java.io.ByteArrayInputStream(out.toByteArray())),
+        ) as WirePacket.Video
+        assertEquals(packet.flags, decoded.frame.flags)
+        assertEquals(packet.width, decoded.frame.width)
+        assertEquals(packet.height, decoded.frame.height)
+        assertTrue(packet.data.contentEquals(decoded.frame.data))
+
+        // Verify live TLS delivery with MediaProjection OFF (isScreenSharingActive = Accessibility ready)
+        val crypto = CryptoIdentityManager()
+        val hostIdentity = crypto.generateIdentity("host-mirror-id")
+        val ctrlIdentity = crypto.generateIdentity("ctrl-mirror-id")
+        val server = WiFiLinkServer(crypto, LoopbackTrustStore())
+        server.setAutoAcceptSameLan(true)
+        val port = server.start(hostIdentity, "Mirror Host", DevicePlatform.ANDROID_PHONE, preferredPort = 0)
+        assertNotNull(port)
+
+        val receivedFrames = java.util.concurrent.CopyOnWriteArrayList<com.example.core.model.VideoFramePacket>()
+        val client = WiFiLinkClient(
+            cryptoManager = crypto,
+            trustedPeerRepository = LoopbackTrustStore(),
+            reconnectionPolicy = ReconnectionPolicy(initialDelayMs = 100L, jitterFraction = 0.0),
+        )
+        client.setVideoListener(
+            onFrame = { frame -> receivedFrames += frame },
+            onStatus = {},
+        )
+
+        server.configureCallbacks(
+            isScreenSharingActive = { true },
+            isRemoteInputReady = { true },
+            onInputCommand = {},
+            onStreamControl = {},
+            onClientSessionChanged = { connected ->
+                if (connected) {
+                    server.sendVideoFrame(packet)
+                }
+            },
+        )
+
+        try {
+            client.connect(
+                identity = ctrlIdentity,
+                localDeviceName = "Adv Controller",
+                localPlatform = DevicePlatform.ANDROID_PHONE,
+                qualityPreset = StreamQualityPreset.LOW_LATENCY_720P,
+                target = WiFiLinkClient.TargetSpec(
+                    peerId = hostIdentity.peerId,
+                    peerName = "Mirror Host",
+                    platform = DevicePlatform.ANDROID_PHONE,
+                    host = "127.0.0.1",
+                    port = port!!,
+                    expectedFingerprint = hostIdentity.fingerprint,
+                    pinCode = null,
+                    trustDuration = TrustDuration.UNTIL_REVOKED,
+                ),
+            )
+            repeat(60) {
+                if (receivedFrames.isNotEmpty() &&
+                    (client.state.value as? ConnectionState.Connected)?.metrics?.isScreenReceiving == true
+                ) {
+                    return@repeat
+                }
+                delay(40)
+            }
+            assertTrue("Controller should receive Accessibility JPEG frame", receivedFrames.isNotEmpty())
+            assertTrue((receivedFrames.first().flags and com.example.core.model.VideoFramePacket.FLAG_JPEG_IMAGE) != 0)
+            val connected = client.state.value as? ConnectionState.Connected
+            assertNotNull(connected)
+            assertTrue(connected!!.metrics.isScreenReceiving)
+        } finally {
+            client.disconnect("Test done")
+            server.stop()
+        }
+    }
+}

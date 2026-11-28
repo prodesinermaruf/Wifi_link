@@ -1,0 +1,6 @@
+{
+  "name": "WiFiLink",
+  "description": "Instant Internet Speed Monitor with real Download, Upload, Ping & Jitter testing, two-level local accounts, and activation-gated LAN remote control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

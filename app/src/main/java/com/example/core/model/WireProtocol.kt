@@ -1,0 +1,453 @@
+package com.example.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.IOException
+
+@Serializable
+enum class SystemActionType {
+    BACK,
+    HOME,
+    RECENTS,
+    LOCK_SCREEN,
+    WAKE_SCREEN,
+    NOTIFICATIONS,
+    POWER_DIALOG,
+    VOLUME_UP,
+    VOLUME_DOWN,
+    VOLUME_MUTE,
+}
+
+@Serializable
+enum class AudioSourceMode(val label: String) {
+    DEVICE_PLAYBACK("Device Audio"),
+    MICROPHONE("Microphone"),
+}
+
+@Serializable
+enum class KeyEventAction {
+    DOWN,
+    UP,
+    CLICK,
+}
+
+@Serializable
+sealed interface ControlMessage {
+    @Serializable
+    @SerialName("hello")
+    data class Hello(
+        val peerId: String,
+        val deviceName: String,
+        val platform: DevicePlatform,
+        val fingerprint: String,
+        val nonce: String,
+        val protocolVersion: Int = 1,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("auth_proof")
+    data class AuthProof(
+        val peerId: String,
+        val signatureBase64: String,
+        val pinCode: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("auth_result")
+    data class AuthResult(
+        val accepted: Boolean,
+        val awaitingUserApproval: Boolean = false,
+        val reason: String? = null,
+        val trustExpiresAtMs: Long? = null,
+        val hostScreenSharing: Boolean = false,
+        val hostRemoteControlReady: Boolean = false,
+        val batteryPercent: Int? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("ping")
+    data class HeartbeatPing(
+        val seq: Long,
+        val sentAtMs: Long,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("pong")
+    data class HeartbeatPong(
+        val seq: Long,
+        val echoedSentAtMs: Long,
+        val hostScreenSharing: Boolean,
+        val hostRemoteControlReady: Boolean,
+        val batteryPercent: Int? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("stream_control")
+    data class StreamControl(
+        val requestKeyframe: Boolean = false,
+        val targetBitrateBps: Int? = null,
+        val maxWidth: Int? = null,
+        val maxHeight: Int? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("stream_status")
+    data class StreamStatus(
+        val active: Boolean,
+        val width: Int = 0,
+        val height: Int = 0,
+        val rotation: Int = 0,
+        val bitrateBps: Int = 0,
+        val message: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("audio_control")
+    data class AudioStreamControl(
+        val enabled: Boolean,
+        val source: AudioSourceMode = AudioSourceMode.DEVICE_PLAYBACK,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("audio_status")
+    data class AudioStreamStatus(
+        val active: Boolean,
+        val source: AudioSourceMode = AudioSourceMode.DEVICE_PLAYBACK,
+        val sampleRateHz: Int = 24_000,
+        val channels: Int = 1,
+        val message: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_tap")
+    data class InputTap(
+        val xNorm: Float,
+        val yNorm: Float,
+        val button: Int = 1, // 1=primary/left, 2=secondary/right, 3=middle
+        val longPress: Boolean = false,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_move")
+    data class InputMove(
+        val xNorm: Float,
+        val yNorm: Float,
+        val buttonsMask: Int = 0,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_drag")
+    data class InputDrag(
+        val startXNorm: Float,
+        val startYNorm: Float,
+        val endXNorm: Float,
+        val endYNorm: Float,
+        val durationMs: Long = 220L,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_scroll")
+    data class InputScroll(
+        val xNorm: Float,
+        val yNorm: Float,
+        val deltaXNorm: Float,
+        val deltaYNorm: Float,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_key")
+    data class InputKey(
+        val keyCode: Int,
+        val metaState: Int = 0,
+        val action: KeyEventAction = KeyEventAction.CLICK,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_text")
+    data class InputText(
+        val text: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_system")
+    data class InputSystemAction(
+        val action: SystemActionType,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("active_app_status")
+    data class ActiveAppStatus(
+        val packageName: String,
+        val appName: String,
+        val activityName: String? = null,
+        val appIconBase64: String? = null,
+        val controlSupport: AppControlSupport = AppControlSupport.DETECTED_UNSUPPORTED,
+        val controlNote: String = "",
+        val detectedVia: String = "Accessibility",
+        val updatedAtMs: Long = System.currentTimeMillis(),
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_list_request")
+    data class FileListRequest(
+        val relativePath: String = "",
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_list_response")
+    data class FileListResponse(
+        val relativePath: String,
+        val entries: List<RemoteFileEntry> = emptyList(),
+        val error: String? = null,
+        val rootLabel: String = "WiFiLink Shared",
+        val isInternalStorage: Boolean = false,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_action_request")
+    data class FileActionRequest(
+        val action: RemoteFileAction,
+        val relativePath: String,
+        val argument: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_preview_response")
+    data class FilePreviewResponse(
+        val relativePath: String,
+        val fileName: String,
+        val textPreview: String? = null,
+        val imageBase64: String? = null,
+        val mimeType: String? = null,
+        val sizeBytes: Long = 0L,
+        val error: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_download_request")
+    data class FileDownloadRequest(
+        val relativePath: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_transfer_start")
+    data class FileTransferStart(
+        val transferId: String,
+        val fileName: String,
+        val destinationDirPath: String = "",
+        val totalBytes: Long = 0L,
+        val mimeType: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_transfer_chunk")
+    data class FileTransferChunk(
+        val transferId: String,
+        val chunkIndex: Int,
+        val dataBase64: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_transfer_complete")
+    data class FileTransferComplete(
+        val transferId: String,
+        val success: Boolean,
+        val error: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("installed_apps_request")
+    data object InstalledAppsRequest : ControlMessage
+
+    @Serializable
+    @SerialName("installed_apps_response")
+    data class InstalledAppsResponse(
+        val apps: List<InstalledAppSummary> = emptyList(),
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("launch_app_request")
+    data class LaunchAppRequest(
+        val packageName: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("screen_time_policy")
+    data class ScreenTimePolicy(
+        val dailyLimitMinutes: Int,
+        val downtimeEnabled: Boolean,
+        val blockedPackages: List<String> = emptyList(),
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("disconnect")
+    data class DisconnectNotice(
+        val reason: String,
+        val revoked: Boolean = false,
+    ) : ControlMessage
+}
+
+@Serializable
+enum class RemoteFileAction {
+    PREVIEW_TEXT,
+    CREATE_FOLDER,
+    CREATE_NOTE,
+    DELETE,
+}
+
+@Serializable
+data class RemoteFileEntry(
+    val name: String,
+    val relativePath: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val mimeType: String? = null,
+)
+
+@Serializable
+data class InstalledAppSummary(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean = false,
+    val dailyMinutesUsed: Int = 0,
+)
+
+data class VideoFramePacket(
+    val flags: Int,
+    val ptsUs: Long,
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val data: ByteArray,
+) {
+    companion object {
+        const val FLAG_JPEG_IMAGE: Int = 1 shl 16
+    }
+}
+
+data class AudioFramePacket(
+    val ptsUs: Long,
+    val sampleRateHz: Int,
+    val channels: Int,
+    val data: ByteArray,
+)
+
+sealed interface WirePacket {
+    data class Control(val message: ControlMessage) : WirePacket
+    data class Video(val frame: VideoFramePacket) : WirePacket
+    data class Audio(val frame: AudioFramePacket) : WirePacket
+}
+
+object WireCodec {
+    private const val MAGIC = 0x574C // "WL"
+    private const val TYPE_CONTROL: Byte = 0x01
+    private const val TYPE_VIDEO: Byte = 0x02
+    private const val TYPE_AUDIO: Byte = 0x03
+    private const val MAX_PACKET_BYTES = 8 * 1024 * 1024
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        classDiscriminator = "type"
+    }
+
+    fun writeControl(out: DataOutputStream, message: ControlMessage) {
+        val bytes = json.encodeToString(ControlMessage.serializer(), message).encodeToByteArray()
+        out.writeShort(MAGIC)
+        out.writeByte(TYPE_CONTROL.toInt())
+        out.writeInt(bytes.size)
+        out.write(bytes)
+        out.flush()
+    }
+
+    fun writeVideoFrame(out: DataOutputStream, frame: VideoFramePacket) {
+        out.writeShort(MAGIC)
+        out.writeByte(TYPE_VIDEO.toInt())
+        out.writeInt(frame.flags)
+        out.writeLong(frame.ptsUs)
+        out.writeShort(frame.width)
+        out.writeShort(frame.height)
+        out.writeByte(frame.rotation)
+        out.writeInt(frame.data.size)
+        out.write(frame.data)
+        out.flush()
+    }
+
+    fun writeAudioFrame(out: DataOutputStream, frame: AudioFramePacket) {
+        out.writeShort(MAGIC)
+        out.writeByte(TYPE_AUDIO.toInt())
+        out.writeLong(frame.ptsUs)
+        out.writeInt(frame.sampleRateHz)
+        out.writeByte(frame.channels)
+        out.writeInt(frame.data.size)
+        out.write(frame.data)
+        out.flush()
+    }
+
+    fun readPacket(input: DataInputStream): WirePacket {
+        val magic = input.readUnsignedShort()
+        if (magic != MAGIC) {
+            throw IOException("Invalid WiFiLink wire magic: 0x${magic.toString(16)}")
+        }
+        return when (val type = input.readByte()) {
+            TYPE_CONTROL -> {
+                val len = input.readInt()
+                if (len <= 0 || len > MAX_PACKET_BYTES) {
+                    throw IOException("Invalid control payload length: $len")
+                }
+                val bytes = ByteArray(len)
+                input.readFully(bytes)
+                val msg = json.decodeFromString(ControlMessage.serializer(), bytes.decodeToString())
+                WirePacket.Control(msg)
+            }
+            TYPE_VIDEO -> {
+                val flags = input.readInt()
+                val ptsUs = input.readLong()
+                val width = input.readUnsignedShort()
+                val height = input.readUnsignedShort()
+                val rotation = input.readUnsignedByte()
+                val len = input.readInt()
+                if (len < 0 || len > MAX_PACKET_BYTES) {
+                    throw IOException("Invalid video payload length: $len")
+                }
+                val data = ByteArray(len)
+                input.readFully(data)
+                WirePacket.Video(
+                    VideoFramePacket(
+                        flags = flags,
+                        ptsUs = ptsUs,
+                        width = width,
+                        height = height,
+                        rotation = rotation,
+                        data = data,
+                    )
+                )
+            }
+            TYPE_AUDIO -> {
+                val ptsUs = input.readLong()
+                val sampleRateHz = input.readInt()
+                val channels = input.readUnsignedByte()
+                val len = input.readInt()
+                if (len < 0 || len > MAX_PACKET_BYTES) {
+                    throw IOException("Invalid audio payload length: $len")
+                }
+                val data = ByteArray(len)
+                input.readFully(data)
+                WirePacket.Audio(
+                    AudioFramePacket(
+                        ptsUs = ptsUs,
+                        sampleRateHz = sampleRateHz,
+                        channels = channels,
+                        data = data,
+                    )
+                )
+            }
+            else -> throw EOFException("Unknown wire packet type: $type")
+        }
+    }
+}

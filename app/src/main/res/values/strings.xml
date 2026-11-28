@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">WiFiLink</string>
+    <string name="accessibility_service_label">WiFiLink Remote Control</string>
+    <string name="accessibility_service_description">Allows an authorized WiFiLink controller on your local Wi-Fi network to inject touch gestures, scrolling, drag-and-drop, text input, and navigation actions across supported apps, and share the currently active app name and window with your paired Control Dashboard when Host Mode is active.</string>
+    <string name="notification_channel_host_name">Screen Sharing &amp; Host Service</string>
+    <string name="notification_channel_host_desc">Visible indicator while WiFiLink is sharing your screen or listening for authorized LAN connections.</string>
+    <string name="host_notification_title_sharing">WiFiLink is sharing your screen</string>
+    <string name="host_notification_title_listening">WiFiLink Host is discoverable on LAN</string>
+    <string name="host_notification_action_stop">Emergency Stop</string>
+    <string name="speed_dashboard_title">Internet Speed Monitor</string>
+    <string name="local_account_disclosure">Accounts are stored strictly on this device with PBKDF2-HMAC-SHA256 password hashing and Android Keystore session encryption.</string>
+</resources>

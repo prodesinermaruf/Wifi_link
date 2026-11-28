@@ -1,0 +1,914 @@
+package com.example.ui.components
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.model.ActiveAppInfo
+import com.example.core.model.AppControlSupport
+import com.example.core.model.ManagedPermissionState
+import com.example.core.model.PermissionGrantStatus
+import com.example.core.model.PermissionSetupSummary
+import com.example.core.model.WiFiLinkPermissionKind
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalStatusColors
+import com.example.ui.theme.RemoteCyanGlow
+import com.example.ui.theme.RemoteElectricBlue
+import com.example.ui.theme.RemoteGlassStroke
+import com.example.ui.theme.RemoteNavyCard
+import com.example.ui.theme.RemoteNavyDeep
+import com.example.ui.theme.RemoteNavyMid
+import com.example.ui.theme.RemoteTextMuted
+import com.example.ui.theme.RemoteTextPrimary
+
+fun permissionIcon(kind: WiFiLinkPermissionKind): ImageVector = when (kind) {
+    WiFiLinkPermissionKind.NOTIFICATIONS -> Icons.Filled.Notifications
+    WiFiLinkPermissionKind.CAMERA -> Icons.Filled.CameraAlt
+    WiFiLinkPermissionKind.MICROPHONE -> Icons.Filled.Mic
+    WiFiLinkPermissionKind.USAGE_STATS -> Icons.Filled.QueryStats
+    WiFiLinkPermissionKind.ACCESSIBILITY -> Icons.Filled.TouchApp
+    WiFiLinkPermissionKind.SCREEN_CAPTURE -> Icons.Filled.Cast
+}
+
+fun createEntireScreenCaptureIntent(mediaProjectionManager: MediaProjectionManager): Intent =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        mediaProjectionManager.createScreenCaptureIntent(
+            MediaProjectionConfig.createConfigForDefaultDisplay(),
+        )
+    } else {
+        mediaProjectionManager.createScreenCaptureIntent()
+    }
+
+fun launchPermissionRequest(
+    context: Context,
+    kind: WiFiLinkPermissionKind,
+    requestNotificationPermission: () -> Unit,
+    requestCameraPermission: () -> Unit,
+    requestAudioPermission: () -> Unit = {},
+    requestScreenCapturePermission: () -> Unit = {},
+) {
+    when (kind) {
+        WiFiLinkPermissionKind.NOTIFICATIONS -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestNotificationPermission()
+            }
+        }
+        WiFiLinkPermissionKind.CAMERA -> requestCameraPermission()
+        WiFiLinkPermissionKind.MICROPHONE -> requestAudioPermission()
+        WiFiLinkPermissionKind.USAGE_STATS -> {
+            val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+                .onFailure { runCatching { context.startActivity(fallback) } }
+        }
+        WiFiLinkPermissionKind.ACCESSIBILITY -> {
+            context.startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+        }
+        WiFiLinkPermissionKind.SCREEN_CAPTURE -> requestScreenCapturePermission()
+    }
+}
+
+@Composable
+fun PermissionRevocationBanner(
+    revokedPermissions: List<WiFiLinkPermissionKind>,
+    onReviewPermissions: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (revokedPermissions.isEmpty()) return
+    val statusColors = LocalStatusColors.current
+    val names = revokedPermissions.joinToString(", ") { it.title }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = statusColors.dangerContainer,
+        border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("revocation_warning_banner"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = "Permission revoked warning",
+                    tint = statusColors.danger,
+                )
+                Text(
+                    text = "Permission Revoked or Reset",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = statusColors.danger,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = "Previously authorized access is no longer active for: $names. Affected remote-control or detection features are paused until re-enabled.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dismiss_revocation_button"),
+                ) {
+                    Text("Dismiss")
+                }
+                Spacer(Modifier.width(6.dp))
+                Button(
+                    onClick = onReviewPermissions,
+                    colors = ButtonDefaults.buttonColors(containerColor = statusColors.danger),
+                    modifier = Modifier.testTag("fix_revoked_permissions_button"),
+                ) {
+                    Text("Restore")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PermissionSetupPromptCard(
+    summary: PermissionSetupSummary,
+    onOpenSetup: () -> Unit,
+    onAcknowledge: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("first_launch_permission_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "One-Time Permission Setup",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "${summary.grantedPersistentCount} of ${summary.totalPersistentCount} reusable permissions ready",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColors.healthy,
+                    )
+                }
+            }
+            Text(
+                text = "Review why each Android permission is needed once and enable only the features you plan to use. Granted permissions are saved automatically and never asked again unless revoked.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onAcknowledge,
+                    modifier = Modifier.testTag("skip_permission_setup_button"),
+                ) {
+                    Text("Dismiss")
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onOpenSetup,
+                    modifier = Modifier.testTag("open_permission_setup_button"),
+                ) {
+                    Text("Review Setup")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PermissionSetupDialog(
+    summary: PermissionSetupSummary,
+    onRecheckPermissions: () -> Unit,
+    onCompleteSetup: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
+    val audioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Security, contentDescription = null) },
+        title = {
+            Text(
+                text = "WiFiLink One-Time Permission Setup",
+                modifier = Modifier.testTag("permission_setup_dialog_title"),
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = "Each permission is requested only when needed. Granted statuses persist across restarts and are automatically rechecked when connecting.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                items(summary.persistentStates, key = { it.kind.name }) { item ->
+                    PermissionChecklistRow(
+                        state = item,
+                        onAction = {
+                            launchPermissionRequest(
+                                context = context,
+                                kind = item.kind,
+                                requestNotificationPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                requestCameraPermission = {
+                                    cameraLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                requestAudioPermission = {
+                                    audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onCompleteSetup()
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("finish_permission_setup_button"),
+            ) {
+                Text("Save & Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+fun PermissionChecklistRow(
+    state: ManagedPermissionState,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    val badgeColor = when (state.status) {
+        PermissionGrantStatus.GRANTED -> statusColors.healthy
+        PermissionGrantStatus.REVOKED -> statusColors.danger
+        PermissionGrantStatus.DENIED,
+        PermissionGrantStatus.NOT_REQUESTED -> statusColors.warning
+    }
+    val badgeContainer = when (state.status) {
+        PermissionGrantStatus.GRANTED -> statusColors.healthyContainer
+        PermissionGrantStatus.REVOKED -> statusColors.dangerContainer
+        PermissionGrantStatus.DENIED,
+        PermissionGrantStatus.NOT_REQUESTED -> statusColors.warningContainer
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (state.status == PermissionGrantStatus.REVOKED) {
+                statusColors.danger.copy(alpha = 0.6f)
+            } else {
+                statusColors.hairlineBorder
+            },
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("permission_row_${state.kind.name}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (state.isGranted) Icons.Filled.CheckCircle else permissionIcon(state.kind),
+                    contentDescription = null,
+                    tint = badgeColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.kind.title,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                StatusBadge(
+                    text = if (state.kind == WiFiLinkPermissionKind.SCREEN_CAPTURE && !state.isGranted) "Off" else state.status.label,
+                    textColor = badgeColor,
+                    containerColor = badgeContainer,
+                )
+            }
+
+            Text(
+                text = state.kind.whyNeeded,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // Show action button whenever a required/persistent permission is NOT granted
+            if (!state.isGranted && state.kind != WiFiLinkPermissionKind.SCREEN_CAPTURE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = onAction,
+                        modifier = Modifier.testTag("grant_permission_${state.kind.name}"),
+                    ) {
+                        Text(state.actionHint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DetectedAppPanel(
+    deviceName: String,
+    activeApp: ActiveAppInfo?,
+    title: String = "Active App on Connected Device",
+    onOpenRemoteScreen: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    val decodedIcon: ImageBitmap? = remember(activeApp?.appIconBase64) {
+        activeApp?.appIconBase64?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, statusColors.hairlineBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("active_remote_app_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = deviceName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (activeApp == null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Apps,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Waiting for foreground app telemetry from $deviceName (updates automatically when an app opens).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (decodedIcon != null) {
+                                Image(
+                                    bitmap = decodedIcon,
+                                    contentDescription = "${activeApp.appName} icon",
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .testTag("active_app_icon"),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Apps,
+                                    contentDescription = "${activeApp.appName} icon",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .testTag("active_app_fallback_icon"),
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = activeApp.appName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_app_name"),
+                        )
+                        Text(
+                            text = activeApp.packageName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_app_package"),
+                        )
+                        if (!activeApp.activityName.isNullOrBlank()) {
+                            Text(
+                                text = "Activity: ${activeApp.shortActivityName ?: activeApp.activityName} · ${activeApp.detectedVia}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("active_app_activity"),
+                            )
+                        }
+                    }
+                }
+
+                val (badgeColor, badgeBg, badgeIcon) = when (activeApp.controlSupport) {
+                    AppControlSupport.SUPPORTED_FULL_CONTROL,
+                    AppControlSupport.SUPPORTED_NATIVE_DESKTOP ->
+                        Triple(statusColors.healthy, statusColors.healthyContainer, Icons.Filled.VerifiedUser)
+                    AppControlSupport.DETECTED_PROTECTED ->
+                        Triple(statusColors.danger, statusColors.dangerContainer, Icons.Filled.Warning)
+                    AppControlSupport.DETECTED_UNSUPPORTED ->
+                        Triple(statusColors.warning, statusColors.warningContainer, Icons.Filled.Apps)
+                }
+
+                StatusBadge(
+                    text = activeApp.controlSupport.label,
+                    textColor = badgeColor,
+                    containerColor = badgeBg,
+                    icon = badgeIcon,
+                    modifier = Modifier.testTag("active_app_support_badge"),
+                )
+
+                if (activeApp.controlNote.isNotBlank()) {
+                    Text(
+                        text = activeApp.controlNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (onOpenRemoteScreen != null) {
+                Button(
+                    onClick = onOpenRemoteScreen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("active_app_open_viewer_button"),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Control Screen")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MandatoryPermissionGateScreen(
+    summary: PermissionSetupSummary,
+    onRecheckPermissions: () -> Unit,
+    onMediaProjectionResult: (Int, Intent?) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val statusColors = LocalStatusColors.current
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> onRecheckPermissions() }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> onRecheckPermissions() }
+    val audioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> onRecheckPermissions() }
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            onMediaProjectionResult(result.resultCode, result.data)
+        }
+        onRecheckPermissions()
+    }
+
+    val requiredStates = summary.requiredToOpenStates
+    val grantedCount = requiredStates.count { it.isGranted }
+    val totalCount = requiredStates.size.coerceAtLeast(1)
+    val nextMissing = summary.missingRequiredPermissions.firstOrNull()
+
+    fun triggerGrantFor(kind: WiFiLinkPermissionKind) {
+        launchPermissionRequest(
+            context = context,
+            kind = kind,
+            requestNotificationPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    onRecheckPermissions()
+                }
+            },
+            requestCameraPermission = {
+                cameraLauncher.launch(Manifest.permission.CAMERA)
+            },
+            requestAudioPermission = {
+                audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            requestScreenCapturePermission = {
+                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                if (mpm != null) {
+                    mediaProjectionLauncher.launch(createEntireScreenCaptureIntent(mpm))
+                }
+            },
+        )
+    }
+
+    Scaffold(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("mandatory_permission_gate"),
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = RemoteNavyDeep,
+        bottomBar = {
+            Surface(
+                color = RemoteNavyCard,
+                border = BorderStroke(1.dp, RemoteGlassStroke),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (nextMissing != null) {
+                        Button(
+                            onClick = { triggerGrantFor(nextMissing.kind) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RemoteCyanGlow,
+                                contentColor = Color(0xFF031422),
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("grant_next_permission_button"),
+                        ) {
+                            Icon(
+                                imageVector = permissionIcon(nextMissing.kind),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Grant Next: ${nextMissing.kind.title}",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onRecheckPermissions,
+                        border = BorderStroke(1.dp, RemoteGlassStroke),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("recheck_permissions_gate_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = RemoteCyanGlow,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Re-check Permissions", color = RemoteTextPrimary)
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(RemoteNavyDeep, RemoteNavyMid, RemoteNavyDeep)))
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+                    .testTag("mandatory_permission_gate_list"),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    GlassNavyCard(
+                        borderBrush = Brush.linearGradient(
+                            listOf(RemoteCyanGlow.copy(alpha = 0.65f), RemoteElectricBlue.copy(alpha = 0.55f)),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    WiFiLinkBrandWavesIcon(size = 34.dp)
+                                    Column {
+                                        Text(
+                                            text = "All Permissions Required",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = RemoteTextPrimary,
+                                            modifier = Modifier.testTag("mandatory_gate_title"),
+                                        )
+                                        Text(
+                                            text = "App locked until all required Android permissions are granted",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = RemoteCyanGlow,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = statusColors.dangerContainer,
+                                    border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = "App locked",
+                                            tint = statusColors.danger,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Locked",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = statusColors.danger,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "WiFiLink does not open or run any features without every required Android permission enabled. If any permission is revoked, WiFiLink locks again automatically. Screen Capture permission is turned off — Accessibility Screen Mirroring is used automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RemoteTextMuted,
+                            )
+
+                            LinearProgressIndicator(
+                                progress = { grantedCount.toFloat() / totalCount.toFloat() },
+                                color = RemoteCyanGlow,
+                                trackColor = Color(0x331E293B),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape),
+                            )
+
+                            Text(
+                                text = "$grantedCount of $totalCount Required Permissions Granted",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = if (grantedCount == totalCount) statusColors.healthy else RemoteCyanGlow,
+                                modifier = Modifier.testTag("mandatory_gate_progress_text"),
+                            )
+                        }
+                    }
+                }
+
+                if (summary.hasRevocationWarning) {
+                    item {
+                        val revokedNames = summary.revokedPermissions.joinToString(", ") { it.title }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = statusColors.dangerContainer,
+                            border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("mandatory_gate_revocation_alert"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = "Revoked permission alert",
+                                    tint = statusColors.danger,
+                                )
+                                Text(
+                                    text = "Access revoked or reset for: $revokedNames. Re-grant to unlock WiFiLink.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RemoteTextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(requiredStates, key = { it.kind.name }) { item ->
+                    PermissionChecklistRow(
+                        state = item,
+                        onAction = { triggerGrantFor(item.kind) },
+                    )
+                }
+            }
+        }
+    }
+}

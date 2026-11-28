@@ -1,0 +1,623 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.core.model.AccountRole
+import com.example.core.model.ConnectionState
+import com.example.core.model.ControlMessage
+import com.example.core.model.WiFiLinkPermissionKind
+import com.example.ui.WiFiLinkViewModel
+import com.example.ui.components.IncomingPairingApprovalDialog
+import com.example.ui.components.MandatoryPermissionGateScreen
+import com.example.ui.screens.AccountAuthScreen
+import com.example.ui.screens.HostScreen
+import com.example.ui.screens.NetworkInfoScreen
+import com.example.ui.screens.RemoteDashboardScreen
+import com.example.ui.screens.RemoteViewerScreen
+import com.example.ui.screens.SpeedDashboardScreen
+import com.example.ui.screens.SpeedHistoryScreen
+import com.example.ui.theme.RemoteCyanGlow
+import com.example.ui.theme.RemoteNavyDeep
+import com.example.ui.theme.WiFiLinkTheme
+import kotlinx.serialization.Serializable
+
+@Serializable
+sealed interface WiFiLinkRoute {
+    @Serializable data object SpeedDashboard : WiFiLinkRoute
+    @Serializable data object SpeedHistory : WiFiLinkRoute
+    @Serializable data object NetworkInfo : WiFiLinkRoute
+    @Serializable data object Account : WiFiLinkRoute
+    @Serializable data object RemoteDashboard : WiFiLinkRoute
+    @Serializable data object Host : WiFiLinkRoute
+    @Serializable data class Viewer(val viewOnly: Boolean = false) : WiFiLinkRoute
+}
+
+private data class NavTabItem(
+    val route: WiFiLinkRoute,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+)
+
+class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
+            val app = application
+            val viewModel: WiFiLinkViewModel = viewModel(
+                factory = object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        return WiFiLinkViewModel(app) as T
+                    }
+                },
+            )
+            WiFiLinkApp(
+                viewModel = viewModel,
+                widthSizeClass = windowSizeClass.widthSizeClass,
+            )
+        }
+    }
+}
+
+@Composable
+fun WiFiLinkApp(
+    viewModel: WiFiLinkViewModel,
+    widthSizeClass: WindowWidthSizeClass,
+) {
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val accountRole by viewModel.accountRole.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val authNotice by viewModel.authNotice.collectAsStateWithLifecycle()
+    val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val identity by viewModel.identity.collectAsStateWithLifecycle()
+    val networkReadiness by viewModel.networkReadiness.collectAsStateWithLifecycle()
+    val networkDiagnostics by viewModel.networkDiagnostics.collectAsStateWithLifecycle()
+    val liveSpeedState by viewModel.liveSpeedState.collectAsStateWithLifecycle()
+    val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
+    val connectionHistory by viewModel.connectionHistory.collectAsStateWithLifecycle()
+
+    val discoveredPeers by viewModel.discoveredPeers.collectAsStateWithLifecycle()
+    val trustedPeers by viewModel.trustedPeers.collectAsStateWithLifecycle()
+    val isDiscovering by viewModel.isDiscovering.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val hostDiscoverable by viewModel.hostDiscoverable.collectAsStateWithLifecycle()
+    val hostPin by viewModel.hostPin.collectAsStateWithLifecycle()
+    val hostPort by viewModel.hostPort.collectAsStateWithLifecycle()
+    val pairingQrUri by viewModel.hostPairingQrUri.collectAsStateWithLifecycle()
+    val hostActiveClient by viewModel.hostActiveClient.collectAsStateWithLifecycle()
+    val incomingPairing by viewModel.incomingPairingRequest.collectAsStateWithLifecycle()
+    val isSharingScreen by viewModel.isSharingScreen.collectAsStateWithLifecycle()
+    val isStreamingAudio by viewModel.isStreamingAudio.collectAsStateWithLifecycle()
+    val needsFreshConsent by viewModel.needsFreshProjectionConsent.collectAsStateWithLifecycle()
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+    val touchMode by viewModel.touchMode.collectAsStateWithLifecycle()
+    val permissionSummary by viewModel.permissionSummary.collectAsStateWithLifecycle()
+    val activeRemoteApp by viewModel.activeRemoteApp.collectAsStateWithLifecycle()
+    val localActiveApp by viewModel.localActiveApp.collectAsStateWithLifecycle()
+    val localBatteryPercent by viewModel.localBatteryPercent.collectAsStateWithLifecycle()
+    val localFileList by viewModel.localFileList.collectAsStateWithLifecycle()
+    val localFilePreview by viewModel.localFilePreview.collectAsStateWithLifecycle()
+    val localInstalledApps by viewModel.localInstalledApps.collectAsStateWithLifecycle()
+    val remoteFileList by viewModel.remoteFileList.collectAsStateWithLifecycle()
+    val remoteFilePreview by viewModel.remoteFilePreview.collectAsStateWithLifecycle()
+    val remoteInstalledApps by viewModel.remoteInstalledApps.collectAsStateWithLifecycle()
+    val fileTransferState by viewModel.fileTransferState.collectAsStateWithLifecycle()
+    val identityChangeWarning by viewModel.identityChangeWarning.collectAsStateWithLifecycle()
+    val remoteAudioState by viewModel.remoteAudioState.collectAsStateWithLifecycle()
+    val audioRecordings by viewModel.audioRecordings.collectAsStateWithLifecycle()
+    val playingAudioPath by viewModel.playingAudioPath.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.recheckPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = backStackEntry?.destination
+    val isInViewer = currentDest?.hasRoute<WiFiLinkRoute.Viewer>() == true &&
+        accountRole == AccountRole.ADVANCED
+    val isExpanded = widthSizeClass != WindowWidthSizeClass.Compact
+
+    LaunchedEffect(currentDest, accountRole) {
+        val inRemoteOrHost = currentDest?.hasRoute<WiFiLinkRoute.RemoteDashboard>() == true ||
+            currentDest?.hasRoute<WiFiLinkRoute.Host>() == true
+        viewModel.setRemoteWorkspaceActive(accountRole == AccountRole.ADVANCED && inRemoteOrHost)
+    }
+
+    // Strict route guard if role drops (e.g., logout)
+    LaunchedEffect(accountRole, currentDest) {
+        val inRemoteOnly = currentDest?.hasRoute<WiFiLinkRoute.RemoteDashboard>() == true ||
+            currentDest?.hasRoute<WiFiLinkRoute.Host>() == true ||
+            currentDest?.hasRoute<WiFiLinkRoute.Viewer>() == true
+        val inHistoryWhileLoggedOut = currentDest?.hasRoute<WiFiLinkRoute.SpeedHistory>() == true &&
+            accountRole == AccountRole.LOGGED_OUT
+        if ((inRemoteOnly && accountRole != AccountRole.ADVANCED) || inHistoryWhileLoggedOut) {
+            navController.navigate(WiFiLinkRoute.SpeedDashboard) {
+                popUpTo<WiFiLinkRoute.SpeedDashboard> { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val tabs = when (accountRole) {
+        AccountRole.LOGGED_OUT -> listOf(
+            NavTabItem(
+                route = WiFiLinkRoute.SpeedDashboard,
+                label = "Speed",
+                selectedIcon = Icons.Filled.Speed,
+                unselectedIcon = Icons.Outlined.Speed,
+                testTag = "nav_speed",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.NetworkInfo,
+                label = "Network",
+                selectedIcon = Icons.Filled.Public,
+                unselectedIcon = Icons.Outlined.Public,
+                testTag = "nav_network",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.Account,
+                label = "Account",
+                selectedIcon = Icons.Filled.AccountCircle,
+                unselectedIcon = Icons.Outlined.AccountCircle,
+                testTag = "nav_account",
+            ),
+        )
+
+        AccountRole.NORMAL -> listOf(
+            NavTabItem(
+                route = WiFiLinkRoute.SpeedDashboard,
+                label = "Speed",
+                selectedIcon = Icons.Filled.Speed,
+                unselectedIcon = Icons.Outlined.Speed,
+                testTag = "nav_speed",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.SpeedHistory,
+                label = "History",
+                selectedIcon = Icons.Filled.History,
+                unselectedIcon = Icons.Outlined.History,
+                testTag = "nav_history",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.NetworkInfo,
+                label = "Network",
+                selectedIcon = Icons.Filled.Public,
+                unselectedIcon = Icons.Outlined.Public,
+                testTag = "nav_network",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.Account,
+                label = "Account",
+                selectedIcon = Icons.Filled.AccountCircle,
+                unselectedIcon = Icons.Outlined.AccountCircle,
+                testTag = "nav_account",
+            ),
+        )
+
+        AccountRole.ADVANCED -> listOf(
+            NavTabItem(
+                route = WiFiLinkRoute.SpeedDashboard,
+                label = "Speed",
+                selectedIcon = Icons.Filled.Speed,
+                unselectedIcon = Icons.Outlined.Speed,
+                testTag = "nav_speed",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.RemoteDashboard,
+                label = "Remote",
+                selectedIcon = Icons.Filled.Devices,
+                unselectedIcon = Icons.Outlined.Devices,
+                testTag = "nav_remote",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.Host,
+                label = "Host",
+                selectedIcon = Icons.Filled.Cast,
+                unselectedIcon = Icons.Outlined.Cast,
+                testTag = "nav_host",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.NetworkInfo,
+                label = "Network",
+                selectedIcon = Icons.Filled.Public,
+                unselectedIcon = Icons.Outlined.Public,
+                testTag = "nav_network",
+            ),
+            NavTabItem(
+                route = WiFiLinkRoute.Account,
+                label = "Account",
+                selectedIcon = Icons.Filled.AccountCircle,
+                unselectedIcon = Icons.Outlined.AccountCircle,
+                testTag = "nav_account",
+            ),
+        )
+    }
+
+    WiFiLinkTheme(themePreference = preferences.themePreference) {
+        if (permissionSummary.lastRecheckedMs == 0L) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(RemoteNavyDeep)
+                    .testTag("permission_gate_loading"),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = RemoteCyanGlow)
+            }
+        } else if (!permissionSummary.allRequiredPermissionsGranted) {
+            MandatoryPermissionGateScreen(
+                summary = permissionSummary,
+                onRecheckPermissions = viewModel::recheckPermissions,
+                onMediaProjectionResult = viewModel::onMediaProjectionResult,
+            )
+        } else {
+            val isOnHostTab = currentDest?.hasRoute<WiFiLinkRoute.Host>() == true
+            if (incomingPairing != null && !isOnHostTab) {
+                IncomingPairingApprovalDialog(
+                    request = incomingPairing!!,
+                    defaultDuration = preferences.defaultTrustDuration,
+                    onApprove = { duration -> viewModel.approveIncomingPairing(incomingPairing!!.peerId, duration) },
+                    onDeny = { viewModel.denyIncomingPairing(incomingPairing!!.peerId) },
+                )
+            }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = if (isInViewer) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!isInViewer && !isExpanded) {
+                    NavigationBar {
+                        tabs.forEach { tab ->
+                            val selected = currentDest?.hasRoute(tab.route::class) == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo<WiFiLinkRoute.SpeedDashboard> { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (!isInViewer && isExpanded) {
+                    NavigationRail {
+                        tabs.forEach { tab ->
+                            val selected = currentDest?.hasRoute(tab.route::class) == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo<WiFiLinkRoute.SpeedDashboard> { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = WiFiLinkRoute.SpeedDashboard,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    composable<WiFiLinkRoute.SpeedDashboard> {
+                        SpeedDashboardScreen(
+                            currentUser = currentUser,
+                            diagnostics = networkDiagnostics,
+                            speedState = liveSpeedState,
+                            recentHistory = speedHistory,
+                            permissionSummary = permissionSummary,
+                            isExpandedWidth = widthSizeClass == WindowWidthSizeClass.Expanded,
+                            onRunSpeedTest = viewModel::runSpeedTest,
+                            onCancelSpeedTest = viewModel::cancelSpeedTest,
+                            onOpenAccount = {
+                                navController.navigate(WiFiLinkRoute.Account) {
+                                    popUpTo<WiFiLinkRoute.SpeedDashboard> { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onOpenHistory = {
+                                navController.navigate(WiFiLinkRoute.SpeedHistory) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onRecheckPermissions = viewModel::recheckPermissions,
+                            onMarkSetupCompleted = viewModel::markPermissionSetupCompleted,
+                            onDismissRevocations = viewModel::dismissPermissionRevocations,
+                        )
+                    }
+
+                    composable<WiFiLinkRoute.SpeedHistory> {
+                        val user = currentUser
+                        if (user != null && user.canAccessSpeedHistory) {
+                            SpeedHistoryScreen(
+                                username = user.username,
+                                history = speedHistory,
+                                onClearHistory = viewModel::clearSpeedHistory,
+                            )
+                        }
+                    }
+
+                    composable<WiFiLinkRoute.NetworkInfo> {
+                        NetworkInfoScreen(
+                            diagnostics = networkDiagnostics,
+                            speedTestBaseUrl = preferences.speedTestBaseUrl,
+                            onRefreshNetwork = viewModel::refreshNetwork,
+                            onSetSpeedTestBaseUrl = viewModel::setSpeedTestBaseUrl,
+                        )
+                    }
+
+                    composable<WiFiLinkRoute.Account> {
+                        AccountAuthScreen(
+                            currentUser = currentUser,
+                            authError = authError,
+                            authNotice = authNotice,
+                            authBusy = authBusy,
+                            isAndroidKeystoreActive = viewModel.isAndroidKeystoreActive,
+                            themePreference = preferences.themePreference,
+                            onSetTheme = viewModel::setThemePreference,
+                            onClearFeedback = viewModel::clearAuthFeedback,
+                            onLoginNormal = viewModel::loginNormal,
+                            onRegisterNormal = viewModel::registerNormal,
+                            onValidateActivationCode = viewModel::validateActivationCode,
+                            onRegisterAdvanced = viewModel::registerAdvanced,
+                            onLoginAdvanced = viewModel::loginAdvanced,
+                            onLogout = viewModel::logout,
+                        )
+                    }
+
+                    composable<WiFiLinkRoute.RemoteDashboard> {
+                        if (accountRole == AccountRole.ADVANCED) {
+                            val activeInstalledApps = if (connectionState is ConnectionState.Connected) {
+                                remoteInstalledApps
+                            } else {
+                                localInstalledApps
+                            }
+                            RemoteDashboardScreen(
+                                deviceName = preferences.deviceName,
+                                localPlatform = viewModel.container.lanNetworkMonitor.detectLocalPlatform(),
+                                localFingerprint = identity?.fingerprint.orEmpty(),
+                                localBatteryPercent = localBatteryPercent,
+                                networkReadiness = networkReadiness,
+                                discoveredPeers = discoveredPeers,
+                                trustedPeers = trustedPeers,
+                                connectionHistory = connectionHistory,
+                                preferences = preferences,
+                                permissionSummary = permissionSummary,
+                                activeRemoteApp = activeRemoteApp,
+                                localActiveApp = localActiveApp,
+                                localFileList = localFileList,
+                                remoteFileList = remoteFileList ?: ControlMessage.FileListResponse(relativePath = ""),
+                                localFilePreview = localFilePreview,
+                                remoteFilePreview = remoteFilePreview,
+                                fileTransferState = fileTransferState,
+                                installedApps = activeInstalledApps,
+                                identityChangeWarning = identityChangeWarning,
+                                isDiscovering = isDiscovering,
+                                connectionState = connectionState,
+                                onRefreshDiscovery = {
+                                    viewModel.refreshNetwork()
+                                    viewModel.startDiscovery()
+                                },
+                                onConnectPeer = viewModel::connectToPeer,
+                                onConnectTrusted = viewModel::connectToTrustedPeer,
+                                onConnectQr = viewModel::connectFromQr,
+                                onConnectManual = viewModel::connectManual,
+                                onSubmitPairingPin = viewModel::submitPairingPin,
+                                onReconnectNow = viewModel::reconnectNow,
+                                onDisconnect = viewModel::disconnectController,
+                                onOpenViewer = { viewOnly ->
+                                    navController.navigate(WiFiLinkRoute.Viewer(viewOnly = viewOnly)) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                evaluateTrustStatus = { entity ->
+                                    viewModel.container.trustedPeerRepository.evaluateTrustStatus(entity)
+                                },
+                                onUpdateDuration = viewModel::updatePeerTrustDuration,
+                                onRevokePeer = viewModel::revokePeer,
+                                onDeletePeer = viewModel::deletePeer,
+                                onClearConnectionHistory = viewModel::clearConnectionHistory,
+                                onSetDeviceName = viewModel::setDeviceName,
+                                onSetDefaultTrust = viewModel::setDefaultTrustDuration,
+                                onSetStreamQuality = viewModel::setStreamQualityPreset,
+                                onSetDefaultTouchMode = viewModel::setDefaultTouchMode,
+                                onSetAutoReconnectTrusted = viewModel::setAutoReconnectTrusted,
+                                onRecheckPermissions = viewModel::recheckPermissions,
+                                onMarkSetupCompleted = viewModel::markPermissionSetupCompleted,
+                                onDismissRevocations = viewModel::dismissPermissionRevocations,
+                                onClearIdentityChangeWarning = viewModel::clearIdentityChangeWarning,
+                                onSetLocalStorageTreeUri = viewModel::setLocalStorageTreeUri,
+                                onRefreshLocalFiles = viewModel::refreshLocalFiles,
+                                onRefreshRemoteFiles = viewModel::refreshRemoteFiles,
+                                onOpenFileEntry = viewModel::openFileEntry,
+                                onCreateFolder = viewModel::createManagedFolder,
+                                onCreateNote = viewModel::createManagedNote,
+                                onDeleteFileEntry = viewModel::deleteManagedFile,
+                                onUploadLocalEntry = viewModel::uploadLocalEntryToRemote,
+                                onUploadPickedUri = viewModel::uploadPickedUriToRemote,
+                                onDownloadRemoteEntry = viewModel::downloadRemoteEntryToLocal,
+                                onDismissFilePreview = viewModel::clearFilePreview,
+                                onDismissTransferState = viewModel::clearFileTransferState,
+                                onRefreshApps = viewModel::refreshManagedApps,
+                                onLaunchApp = viewModel::launchManagedApp,
+                                onUpdateScreenTimePolicy = viewModel::updateScreenTimePolicy,
+                                onSendSystemAction = viewModel::sendRemoteSystemAction,
+                                remoteAudioState = remoteAudioState,
+                                audioRecordings = audioRecordings,
+                                playingAudioPath = playingAudioPath,
+                                onToggleRealtimeAudio = { enable -> viewModel.toggleRealTimeAudio(enable) },
+                                onSelectAudioSource = viewModel::setAudioSourceMode,
+                                onSetRemoteAudioMuted = viewModel::setRemoteAudioMuted,
+                                onToggleAudioRecording = viewModel::toggleAudioRecording,
+                                onRefreshAudioRecordings = viewModel::refreshAudioRecordings,
+                                onTogglePlayRecording = viewModel::togglePlayRecording,
+                                onSendRecordingToRemote = viewModel::sendRecordingToRemote,
+                                onDeleteAudioRecording = viewModel::deleteAudioRecording,
+                                onMediaProjectionResult = viewModel::onMediaProjectionResult,
+                            )
+                        }
+                    }
+
+                    composable<WiFiLinkRoute.Host> {
+                        if (accountRole == AccountRole.ADVANCED) {
+                            val hasUsageAccess = permissionSummary.stateFor(WiFiLinkPermissionKind.USAGE_STATS)?.isGranted == true
+                            val hasAudioPermission = permissionSummary.stateFor(WiFiLinkPermissionKind.MICROPHONE)?.isGranted == true
+                            HostScreen(
+                                deviceName = preferences.deviceName,
+                                localFingerprint = identity?.fingerprint.orEmpty(),
+                                networkReadiness = networkReadiness,
+                                hostDiscoverable = hostDiscoverable,
+                                hostPin = hostPin,
+                                hostPort = hostPort,
+                                pairingQrUri = pairingQrUri,
+                                activeClient = hostActiveClient,
+                                incomingPairing = incomingPairing,
+                                isSharingScreen = isSharingScreen,
+                                needsFreshProjectionConsent = needsFreshConsent,
+                                isAccessibilityEnabled = isAccessibilityEnabled,
+                                hasUsageAccess = hasUsageAccess,
+                                isAudioPermissionGranted = hasAudioPermission,
+                                isStreamingAudio = isStreamingAudio,
+                                localActiveApp = localActiveApp,
+                                defaultTrustDuration = preferences.defaultTrustDuration,
+                                isExpandedWidth = widthSizeClass == WindowWidthSizeClass.Expanded,
+                                onToggleDiscoverable = viewModel::toggleHostDiscoverable,
+                                onRotatePin = viewModel::rotateHostPin,
+                                onApprovePairing = viewModel::approveIncomingPairing,
+                                onDenyPairing = viewModel::denyIncomingPairing,
+                                onMediaProjectionResult = viewModel::onMediaProjectionResult,
+                                onStopScreenSharing = viewModel::stopScreenSharing,
+                                onEmergencyStop = viewModel::triggerEmergencyStop,
+                                onPermissionsChanged = viewModel::recheckPermissions,
+                            )
+                        }
+                    }
+
+                    composable<WiFiLinkRoute.Viewer> { backStackEntry ->
+                        if (accountRole == AccountRole.ADVANCED) {
+                            val viewerRoute = backStackEntry.toRoute<WiFiLinkRoute.Viewer>()
+                            RemoteViewerScreen(
+                                client = viewModel.container.client,
+                                connectionState = connectionState,
+                                touchMode = touchMode,
+                                activeRemoteApp = activeRemoteApp,
+                                initialViewOnly = viewerRoute.viewOnly,
+                                remoteAudioState = remoteAudioState,
+                                onToggleRealtimeAudio = { viewModel.toggleRealTimeAudio(!remoteAudioState.isListening) },
+                                onToggleAudioRecord = viewModel::toggleAudioRecording,
+                                onToggleAudioMute = { viewModel.setRemoteAudioMuted(!remoteAudioState.isControllerMuted) },
+                                onSelectAudioSource = viewModel::setAudioSourceMode,
+                                onToggleTouchMode = viewModel::setTouchMode,
+                                onSendInput = viewModel::sendRemoteInput,
+                                onReconnectNow = viewModel::reconnectNow,
+                                onExitViewer = { navController.popBackStack() },
+                                onDisconnect = viewModel::disconnectController,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
