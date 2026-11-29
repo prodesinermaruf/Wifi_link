@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -100,27 +101,36 @@ fun AccountAuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
+                .imePadding()
                 .testTag("account_auth_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (currentUser == null) "Accounts & Access" else "Signed-In Account",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.testTag("account_screen_title"),
+                        )
+                        StatusBadge(
+                            text = if (isAndroidKeystoreActive) "Keystore Local" else "AES-GCM Local",
+                            textColor = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            icon = Icons.Filled.Info,
+                        )
+                    }
                     Text(
-                        text = if (currentUser == null) "Accounts & Access Levels" else "Signed-In Account",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.testTag("account_screen_title"),
-                    )
-                    Text(
-                        text = "Local-only device accounts — credentials are hashed with PBKDF2-HMAC-SHA256 and active sessions are sealed with ${if (isAndroidKeystoreActive) "Android Keystore" else "device-local AES-GCM"}.",
+                        text = "Encrypted on-device accounts (PBKDF2-SHA256) with no cloud servers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-
-            item {
-                LocalOnlyDisclosureCard()
             }
 
             if (authError != null) {
@@ -220,15 +230,15 @@ fun AccountAuthScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
                                     text = if (normalAction == AuthActionMode.LOGIN) "Normal Account Sign In" else "Create Normal Account",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
-                                    text = "Includes Internet Speed Monitor, Download/Upload/Ping/Jitter tests, Speed History, and Network Information. Remote Control is hidden for Normal Accounts.",
+                                    text = "Speed Monitor, History & Network Info (Remote Control hidden).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -308,8 +318,8 @@ fun AccountAuthScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -322,7 +332,7 @@ fun AccountAuthScreen(
                                     )
                                 }
                                 Text(
-                                    text = "Unlocks the full Remote Control Dashboard (Add/Pair Device, QR Scanner, Screen Mirroring, Touch, Keyboard, Mouse, Trusted Devices, Connection History & Advanced Settings) without auto-connecting any device.",
+                                    text = "Unlocks full Remote Control, Screen Mirroring, File Manager & Host tools.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -487,10 +497,10 @@ fun AccountAuthScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                        Text("Appearance", style = MaterialTheme.typography.titleSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ThemePreference.entries.forEach { t ->
                                 FilterChip(
@@ -503,38 +513,6 @@ fun AccountAuthScreen(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalOnlyDisclosureCard() {
-    val statusColors = LocalStatusColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, statusColors.hairlineBorder),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Info,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Local-Only Device Accounts", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = "Accounts live strictly on this Android device in encrypted local storage—no cloud account servers, telemetry, or automatic peer connections.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -556,8 +534,8 @@ private fun SignedInProfileCard(
             .testTag("signed_in_profile_card"),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -582,9 +560,9 @@ private fun SignedInProfileCard(
 
             Text(
                 text = if (isAdv) {
-                    "Active Permissions:\n• Internet Speed Monitor, Download/Upload/Ping/Jitter, Speed History & Network Info\n• Remote Control Dashboard, Add/Pair Device, QR Scanner, Screen Mirroring, Touch/Keyboard/Mouse Control, Trusted Devices, Connection History & Advanced Settings"
+                    "Access: Speed Monitor, History, Network Info & full Remote Control / Host tools."
                 } else {
-                    "Active Permissions:\n• Internet Speed Monitor & Manual Speed Test\n• Download, Upload, Ping & Jitter\n• Local Speed History & Network Information\n• Remote Control features are locked for Normal Accounts"
+                    "Access: Speed Monitor, History & Network Info (Remote Control locked)."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

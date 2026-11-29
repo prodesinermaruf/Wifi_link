@@ -1,5 +1,6 @@
 package com.example.host
 
+import android.Manifest
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -11,10 +12,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.core.model.ControlMessage
 import com.example.core.model.InstalledAppSummary
 import com.example.core.model.RemoteFileAction
@@ -65,6 +70,25 @@ object DeviceManagementHelper {
         }.getOrNull()
     }
 
+    @Volatile
+    private var allFilesAccessOverrideForTesting: Boolean? = null
+
+    fun setAllFilesAccessForTesting(granted: Boolean?) {
+        allFilesAccessOverrideForTesting = granted
+    }
+
+    fun hasAllFilesAccess(context: Context): Boolean {
+        allFilesAccessOverrideForTesting?.let { return it }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     private fun sharedRootDir(context: Context): File {
         val dir = File(context.filesDir, "WiFiLinkShared")
         if (!dir.exists()) {
@@ -76,12 +100,30 @@ object DeviceManagementHelper {
             runCatching {
                 welcome.writeText(
                     "WiFiLink Local & LAN Shared Folder\n" +
-                        "Use 'Choose Internal Folder' to browse Internal Storage (Downloads, Documents, Pictures) or manage shared files right here.\n",
+                        "Grant All Files Access to browse Internal Storage (Downloads, DCIM, Documents, Pictures, APKs) directly.\n",
                 )
                 sentinel.writeText("1")
             }
         }
         return dir
+    }
+
+    private fun storageRootDir(context: Context): Pair<File, Boolean> {
+        if (hasAllFilesAccess(context)) {
+            @Suppress("DEPRECATION")
+            val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+            if (extRoot != null && extRoot.exists() && extRoot.canRead()) {
+                return extRoot to true
+            }
+        }
+        return sharedRootDir(context) to false
+    }
+
+    private fun readStorageStats(dir: File): Pair<Long, Long> {
+        return runCatching {
+            val stat = StatFs(dir.absolutePath)
+            stat.availableBytes to stat.totalBytes
+        }.getOrDefault(0L to 0L)
     }
 
     private fun resolveSafeChild(root: File, relativePath: String): File? {
@@ -205,6 +247,7 @@ object DeviceManagementHelper {
         context: Context,
         relativePath: String = "",
         treeUriString: String? = null,
+        showHidden: Boolean = false,
     ): ControlMessage.FileListResponse {
         val safUri = parseTreeUri(context, treeUriString)
         if (safUri != null) {
@@ -227,6 +270,7 @@ object DeviceManagementHelper {
                 )
             }
             val children = querySafChildren(context, safUri, targetNode.documentId)
+                .filter { showHidden || !it.name.startsWith(".") }
             val entries = children.map { child ->
                 val rel = if (cleanRel.isEmpty()) child.name else "$cleanRel/${child.name}"
                 RemoteFileEntry(
@@ -238,34 +282,46 @@ object DeviceManagementHelper {
                     mimeType = child.mimeType,
                 )
             }
+            val (free, total) = storageRootDir(context).let { readStorageStats(it.first) }
             return ControlMessage.FileListResponse(
                 relativePath = cleanRel,
                 entries = entries,
                 rootLabel = queryTreeRootLabel(context, safUri),
                 isInternalStorage = true,
+                freeBytes = free,
+                totalBytes = total,
             )
         }
 
-        val root = sharedRootDir(context)
+        val (root, isFullDeviceStorage) = storageRootDir(context)
+        val rootLabel = if (isFullDeviceStorage) "Internal Storage" else "WiFiLink Shared"
+        val (freeBytes, totalBytes) = readStorageStats(root)
         val target = resolveSafeChild(root, relativePath)
             ?: return ControlMessage.FileListResponse(
                 relativePath = relativePath,
                 entries = emptyList(),
                 error = "Invalid folder path",
-                rootLabel = "WiFiLink Shared",
-                isInternalStorage = false,
+                rootLabel = rootLabel,
+                isInternalStorage = isFullDeviceStorage,
+                freeBytes = freeBytes,
+                totalBytes = totalBytes,
+                storageRootPath = root.absolutePath,
             )
         if (!target.exists() || !target.isDirectory) {
             return ControlMessage.FileListResponse(
-                relativePath = relativePath,
-                entries = emptyList(),
-                error = "Directory not found",
-                rootLabel = "WiFiLink Shared",
-                isInternalStorage = false,
+                relativePath = "",
+                entries = listFiles(context, "", treeUriString, showHidden).entries,
+                error = "Folder not found: $relativePath",
+                rootLabel = rootLabel,
+                isInternalStorage = isFullDeviceStorage,
+                freeBytes = freeBytes,
+                totalBytes = totalBytes,
+                storageRootPath = root.absolutePath,
             )
         }
         val rootPath = root.canonicalPath
         val entries = (target.listFiles()?.toList() ?: emptyList())
+            .filter { showHidden || !it.name.startsWith(".") }
             .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
             .map { file ->
                 val rel = file.canonicalPath.removePrefix(rootPath).trimStart(File.separatorChar)
@@ -284,8 +340,11 @@ object DeviceManagementHelper {
         return ControlMessage.FileListResponse(
             relativePath = currentRel,
             entries = entries,
-            rootLabel = "WiFiLink Shared",
-            isInternalStorage = false,
+            rootLabel = rootLabel,
+            isInternalStorage = isFullDeviceStorage,
+            freeBytes = freeBytes,
+            totalBytes = totalBytes,
+            storageRootPath = root.absolutePath,
         )
     }
 
@@ -299,12 +358,12 @@ object DeviceManagementHelper {
             return performSafFileAction(context, safUri, request)
         }
 
-        val root = sharedRootDir(context)
+        val (root, _) = storageRootDir(context)
         val target = resolveSafeChild(root, request.relativePath)
             ?: return listFiles(context, "") to ControlMessage.FilePreviewResponse(
                 relativePath = request.relativePath,
                 fileName = request.relativePath,
-                error = "Access outside shared workspace denied",
+                error = "Access outside device storage root denied",
             )
 
         return when (request.action) {
@@ -345,7 +404,7 @@ object DeviceManagementHelper {
                             ControlMessage.FilePreviewResponse(
                                 relativePath = request.relativePath,
                                 fileName = target.name,
-                                textPreview = "Binary file (${formatSize(target.length())}). Tap Download or Send to transfer this file.",
+                                textPreview = "File (${formatSize(target.length())} · $mime). Drag & drop or tap Send / Share / Open With.",
                                 mimeType = mime,
                                 sizeBytes = target.length(),
                             )
@@ -362,26 +421,46 @@ object DeviceManagementHelper {
                 }
             }
 
-            RemoteFileAction.CREATE_FOLDER -> {
-                val folderName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
-                val baseDir = if (target.isDirectory) target else root
-                if (folderName.isNotEmpty()) {
-                    File(baseDir, folderName).mkdirs()
+            RemoteFileAction.RENAME -> {
+                val parentPath = parentRel(root, target)
+                val newName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (target != root && target.exists() && newName.isNotEmpty() && newName != "." && newName != "..") {
+                    val destFile = File(target.parentFile ?: root, newName)
+                    if (!destFile.exists()) {
+                        runCatching { target.renameTo(destFile) }
+                    }
                 }
-                listFiles(context, relFromRoot(root, baseDir)) to null
+                listFiles(context, parentPath) to null
             }
 
-            RemoteFileAction.CREATE_NOTE -> {
-                val safeName = request.argument.orEmpty().substringBefore('\n').trim()
-                    .replace('/', '_').replace('\\', '_')
-                    .ifBlank { "Note_${System.currentTimeMillis() % 10000}.txt" }
-                    .let { if (it.contains('.')) it else "$it.txt" }
-                val body = request.argument.orEmpty().substringAfter('\n', missingDelimiterValue = "")
-                val baseDir = if (target.isDirectory) target else root
-                runCatching {
-                    File(baseDir, safeName).writeText(body.ifBlank { "Created from WiFiLink File Manager" })
+            RemoteFileAction.COPY,
+            RemoteFileAction.MOVE -> {
+                val isMove = request.action == RemoteFileAction.MOVE
+                val destDirRel = request.destinationPath.orEmpty()
+                val destDir = resolveSafeChild(root, destDirRel)?.takeIf { it.exists() && it.isDirectory }
+                val parentPath = parentRel(root, target)
+                if (destDir != null && target != root && target.exists()) {
+                    val sameDir = destDir.canonicalFile == target.parentFile?.canonicalFile
+                    val targetDest = if (sameDir && !isMove) {
+                        uniqueCopyDestination(destDir, target.name)
+                    } else {
+                        File(destDir, target.name)
+                    }
+                    if (targetDest.canonicalFile != target.canonicalFile &&
+                        !targetDest.canonicalPath.startsWith(target.canonicalPath + File.separator)
+                    ) {
+                        if (isMove) {
+                            val moved = runCatching { target.renameTo(targetDest) }.getOrDefault(false)
+                            if (!moved) {
+                                val copied = runCatching { target.copyRecursively(targetDest, overwrite = true) }.getOrDefault(false)
+                                if (copied) target.deleteRecursively()
+                            }
+                        } else {
+                            runCatching { target.copyRecursively(targetDest, overwrite = false) }
+                        }
+                    }
                 }
-                listFiles(context, relFromRoot(root, baseDir)) to null
+                listFiles(context, if (isMove) destDirRel else parentPath) to null
             }
 
             RemoteFileAction.DELETE -> {
@@ -391,6 +470,19 @@ object DeviceManagementHelper {
                 }
                 listFiles(context, parent) to null
             }
+        }
+    }
+
+    private fun uniqueCopyDestination(dir: File, originalName: String): File {
+        val dot = originalName.lastIndexOf('.')
+        val stem = if (dot > 0) originalName.substring(0, dot) else originalName
+        val ext = if (dot > 0) originalName.substring(dot) else ""
+        var idx = 1
+        while (true) {
+            val suffix = if (idx == 1) " (copy)" else " (copy $idx)"
+            val candidate = File(dir, "$stem$suffix$ext")
+            if (!candidate.exists()) return candidate
+            idx++
         }
     }
 
@@ -459,49 +551,19 @@ object DeviceManagementHelper {
                 }
             }
 
-            RemoteFileAction.CREATE_FOLDER -> {
-                val folderName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
-                val baseRel = if (target.isDirectory) request.relativePath.trim('/') else parentPath
-                val baseNode = resolveSafNode(context, treeUri, baseRel)
-                if (folderName.isNotEmpty() && baseNode != null) {
-                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, baseNode.documentId)
-                    runCatching {
-                        DocumentsContract.createDocument(
-                            context.contentResolver,
-                            parentUri,
-                            DocumentsContract.Document.MIME_TYPE_DIR,
-                            folderName,
-                        )
-                    }
+            RemoteFileAction.RENAME -> {
+                val newName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (request.relativePath.trim('/').isNotEmpty() && newName.isNotEmpty()) {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+                    runCatching { DocumentsContract.renameDocument(context.contentResolver, docUri, newName) }
                 }
-                listFiles(context, baseRel, treeUri.toString()) to null
+                listFiles(context, parentPath, treeUri.toString()) to null
             }
 
-            RemoteFileAction.CREATE_NOTE -> {
-                val safeName = request.argument.orEmpty().substringBefore('\n').trim()
-                    .replace('/', '_').replace('\\', '_')
-                    .ifBlank { "Note_${System.currentTimeMillis() % 10000}.txt" }
-                    .let { if (it.contains('.')) it else "$it.txt" }
-                val body = request.argument.orEmpty().substringAfter('\n', missingDelimiterValue = "")
-                val baseRel = if (target.isDirectory) request.relativePath.trim('/') else parentPath
-                val baseNode = resolveSafNode(context, treeUri, baseRel)
-                if (baseNode != null) {
-                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, baseNode.documentId)
-                    runCatching {
-                        val createdUri = DocumentsContract.createDocument(
-                            context.contentResolver,
-                            parentUri,
-                            "text/plain",
-                            safeName,
-                        )
-                        if (createdUri != null) {
-                            context.contentResolver.openOutputStream(createdUri)?.bufferedWriter()?.use {
-                                it.write(body.ifBlank { "Created from WiFiLink File Manager" })
-                            }
-                        }
-                    }
-                }
-                listFiles(context, baseRel, treeUri.toString()) to null
+            RemoteFileAction.COPY,
+            RemoteFileAction.MOVE -> {
+                // SAF copy/move falls back to staying in parent folder if destination isn't writable tree
+                listFiles(context, parentPath, treeUri.toString()) to null
             }
 
             RemoteFileAction.DELETE -> {
@@ -533,7 +595,7 @@ object DeviceManagementHelper {
             )
         }
 
-        val root = sharedRootDir(context)
+        val (root, _) = storageRootDir(context)
         val file = resolveSafeChild(root, relativePath) ?: return null
         if (!file.exists() || !file.isFile) return null
         val stream = runCatching { file.inputStream() }.getOrNull() ?: return null
@@ -543,6 +605,81 @@ object DeviceManagementHelper {
             mimeType = inferMimeType(file.name),
             inputStream = stream,
         )
+    }
+
+    fun resolveLocalShareUri(
+        context: Context,
+        relativePath: String,
+        treeUriString: String? = null,
+    ): Pair<Uri, String>? {
+        val safUri = parseTreeUri(context, treeUriString)
+        if (safUri != null) {
+            val node = resolveSafNode(context, safUri, relativePath) ?: return null
+            if (node.isDirectory) return null
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(safUri, node.documentId)
+            return docUri to (node.mimeType ?: inferMimeType(node.name))
+        }
+        val (root, _) = storageRootDir(context)
+        val file = resolveSafeChild(root, relativePath) ?: return null
+        if (!file.exists() || !file.isFile) return null
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return null
+        return uri to inferMimeType(file.name)
+    }
+
+    fun shareLocalEntries(
+        context: Context,
+        entries: List<RemoteFileEntry>,
+        treeUriString: String? = null,
+    ): Boolean {
+        val files = entries.filterNot { it.isDirectory }
+        if (files.isEmpty()) return false
+        val resolved = files.mapNotNull { entry ->
+            resolveLocalShareUri(context, entry.relativePath, treeUriString)
+        }
+        if (resolved.isEmpty()) return false
+        return runCatching {
+            val intent = if (resolved.size == 1) {
+                val (uri, mime) = resolved.first()
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val uris = ArrayList<Uri>(resolved.map { it.first })
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            val chooser = Intent.createChooser(intent, "Share ${files.size} file(s)").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openLocalEntryWithSystem(
+        context: Context,
+        entry: RemoteFileEntry,
+        treeUriString: String? = null,
+    ): Boolean {
+        if (entry.isDirectory) return false
+        val (uri, mime) = resolveLocalShareUri(context, entry.relativePath, treeUriString) ?: return false
+        return runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(viewIntent, "Open ${entry.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            true
+        }.getOrDefault(false)
     }
 
     fun openPickedUriInputStream(context: Context, uri: Uri): TransferSourceFile? {
@@ -613,15 +750,22 @@ object DeviceManagementHelper {
             }
         }
 
-        val root = sharedRootDir(context)
-        val dir = resolveSafeChild(root, destinationDirPath)?.takeIf { it.exists() && it.isDirectory } ?: root
-        val targetFile = resolveSafeChild(root, if (dir == root) safeFileName else "${relFromRoot(root, dir)}/$safeFileName")
+        val (root, isFullStorage) = storageRootDir(context)
+        val defaultDest = if (destinationDirPath.isBlank() && isFullStorage) {
+            val dl = File(root, Environment.DIRECTORY_DOWNLOADS)
+            if (dl.exists() && dl.isDirectory) dl else root
+        } else {
+            resolveSafeChild(root, destinationDirPath)?.takeIf { it.exists() && it.isDirectory } ?: root
+        }
+        val relSubDir = relFromRoot(root, defaultDest)
+        val targetFile = resolveSafeChild(root, if (relSubDir.isEmpty()) safeFileName else "$relSubDir/$safeFileName")
             ?: File(root, safeFileName)
         val out = runCatching { targetFile.outputStream() }.getOrNull() ?: return null
+        val rootPrefix = if (isFullStorage) "Internal Storage" else "WiFiLink Shared"
         return TransferDestinationFile(
             fileName = targetFile.name,
             outputStream = out,
-            displayLocation = "WiFiLink Shared/${relFromRoot(root, targetFile)}",
+            displayLocation = "$rootPrefix/${relFromRoot(root, targetFile)}",
         )
     }
 

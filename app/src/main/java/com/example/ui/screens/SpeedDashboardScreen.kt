@@ -137,8 +137,8 @@ fun SpeedDashboardScreen(
                 .fillMaxSize()
                 .widthIn(max = if (isExpandedWidth) 980.dp else 680.dp)
                 .testTag("speed_dashboard_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
                 DashboardHeaderCard(
@@ -221,8 +221,8 @@ private fun DashboardHeaderCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -232,13 +232,15 @@ private fun DashboardHeaderCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Internet Speed Monitor",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier.testTag("speed_dashboard_title"),
                     )
                     Text(
-                        text = "Real-time HTTP download, upload, ping & jitter diagnostics",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Live download, upload, ping & jitter diagnostics",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 FilledTonalButton(
@@ -389,13 +391,13 @@ private fun SpeedometerHeroCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(236.dp)
+                    .size(176.dp)
                     .testTag("circular_speed_gauge"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -679,10 +681,10 @@ private fun SpeedometerHeroCard(
 
 @Composable
 private fun MetricsGridCard(speedState: LiveSpeedState) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MetricTile(
                 icon = Icons.Filled.ArrowDownward,
@@ -705,7 +707,7 @@ private fun MetricsGridCard(speedState: LiveSpeedState) {
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MetricTile(
                 icon = Icons.Filled.NetworkPing,
@@ -745,8 +747,8 @@ private fun MetricTile(
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -756,7 +758,7 @@ private fun MetricTile(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = label,
@@ -766,7 +768,7 @@ private fun MetricTile(
             }
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
             )
@@ -787,8 +789,8 @@ private fun RecentSpeedHistorySection(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -800,7 +802,7 @@ private fun RecentSpeedHistorySection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Recent Speed History", style = MaterialTheme.typography.titleMedium)
+                    Text("Recent Speed History", style = MaterialTheme.typography.titleSmall)
                 }
                 TextButton(
                     onClick = onOpenHistory,
@@ -814,12 +816,12 @@ private fun RecentSpeedHistorySection(
 
             if (recentHistory.isEmpty()) {
                 Text(
-                    text = "No saved speed measurements yet. Run a speed test above to record results to your account.",
+                    text = "No saved measurements yet. Tap Start Speed Test above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                recentHistory.forEach { item ->
+                recentHistory.take(2).forEach { item ->
                     SpeedHistoryRowCompact(item)
                 }
             }
@@ -838,7 +840,7 @@ private fun SpeedHistoryRowCompact(item: SpeedTestResultEntity) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -873,7 +875,7 @@ private fun SpeedHistoryRowCompact(item: SpeedTestResultEntity) {
 private fun GuestAccountPromptCard(onOpenAccount: () -> Unit) {
     val statusColors = LocalStatusColors.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, statusColors.hairlineBorder),
         modifier = Modifier.fillMaxWidth(),
@@ -881,21 +883,23 @@ private fun GuestAccountPromptCard(onOpenAccount: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text("Save Speed History Locally", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "Sign in or register a Normal Account on this device to save Speed History, or use Advanced Login if you have an activation code.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Sign in to save Speed History or unlock Remote Control.",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             FilledTonalButton(

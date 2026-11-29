@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -67,6 +68,9 @@ class AndroidPermissionSystemInspector(
             }
             WiFiLinkPermissionKind.DEVICE_ADMIN -> {
                 isDeviceAdminActive()
+            }
+            WiFiLinkPermissionKind.ALL_FILES_ACCESS -> {
+                com.example.host.DeviceManagementHelper.hasAllFilesAccess(context)
             }
         }
     }
@@ -226,6 +230,7 @@ class PermissionStatusMonitor(
                 WiFiLinkPermissionKind.MICROPHONE -> "Grant Audio / Mic"
                 WiFiLinkPermissionKind.SCREEN_CAPTURE -> "Off (Using Accessibility)"
                 WiFiLinkPermissionKind.DEVICE_ADMIN -> "Activate Device Admin"
+                WiFiLinkPermissionKind.ALL_FILES_ACCESS -> "Allow All Files Access"
             }
         }
     }

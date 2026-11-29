@@ -146,10 +146,17 @@ class PermissionAndAppDetectionTest {
         assertEquals(PermissionGrantStatus.DENIED, completed.stateFor(WiFiLinkPermissionKind.CAMERA)?.status)
         assertFalse(completed.allRequiredPermissionsGranted)
 
-        // Granting all 5 persistent permissions unlocks app immediately even with Screen Capture OFF
+        // Missing DEVICE_ADMIN or ALL_FILES_ACCESS keeps app locked even when the other permissions are granted
         inspector.map[WiFiLinkPermissionKind.CAMERA] = true
         inspector.map[WiFiLinkPermissionKind.USAGE_STATS] = true
         inspector.map[WiFiLinkPermissionKind.MICROPHONE] = true
+        assertFalse(monitor.recheckPermissions().allRequiredPermissionsGranted)
+
+        inspector.map[WiFiLinkPermissionKind.DEVICE_ADMIN] = true
+        assertFalse(monitor.recheckPermissions().allRequiredPermissionsGranted)
+
+        // Granting all 7 persistent permissions (including DEVICE_ADMIN & ALL_FILES_ACCESS) unlocks app even with Screen Capture OFF
+        inspector.map[WiFiLinkPermissionKind.ALL_FILES_ACCESS] = true
         val withoutScreenCapture = monitor.recheckPermissions()
         assertTrue(withoutScreenCapture.allRequiredPermissionsGranted)
         assertFalse(WiFiLinkPermissionKind.SCREEN_CAPTURE.isRequiredToOpenApp)
@@ -320,58 +327,113 @@ class PermissionAndAppDetectionTest {
     }
 
     @Test
-    fun `device management helper handles safe file operations and blocks traversal`() {
-        val initial = DeviceManagementHelper.listFiles(context)
-        assertTrue(initial.entries.any { it.name == "WiFiLink_Shared_Info.txt" })
+    fun `device management helper handles full device file manager actions and blocks traversal`() {
+        @Suppress("DEPRECATION")
+        val extRoot = android.os.Environment.getExternalStorageDirectory()
+        extRoot.mkdirs()
+        DeviceManagementHelper.setAllFilesAccessForTesting(true)
 
-        val (afterFolder, _) = DeviceManagementHelper.performFileAction(
-            context,
-            ControlMessage.FileActionRequest(
-                action = RemoteFileAction.CREATE_FOLDER,
-                relativePath = "",
-                argument = "FamilyDocs",
-            ),
-        )
-        assertTrue(afterFolder.entries.any { it.name == "FamilyDocs" && it.isDirectory })
+        val docsDir = java.io.File(extRoot, "DeviceDocs").apply { mkdirs() }
+        val sampleFile = java.io.File(docsDir, "rules.txt").apply {
+            writeText("Device Wide File Manager Payload")
+        }
+        val hiddenFile = java.io.File(docsDir, ".secret_cache").apply {
+            writeText("hidden")
+        }
+        val moveTargetDir = java.io.File(extRoot, "MovedDocs").apply { mkdirs() }
 
-        val (afterNote, _) = DeviceManagementHelper.performFileAction(
-            context,
-            ControlMessage.FileActionRequest(
-                action = RemoteFileAction.CREATE_NOTE,
-                relativePath = "FamilyDocs",
-                argument = "house_rules\nBedtime at 9 PM",
-            ),
-        )
-        assertTrue(afterNote.entries.any { it.name == "house_rules.txt" })
+        try {
+            assertTrue(DeviceManagementHelper.hasAllFilesAccess(context))
 
-        val (_, preview) = DeviceManagementHelper.performFileAction(
-            context,
-            ControlMessage.FileActionRequest(
-                action = RemoteFileAction.PREVIEW_TEXT,
-                relativePath = "FamilyDocs/house_rules.txt",
-            ),
-        )
-        assertEquals("Bedtime at 9 PM", preview?.textPreview)
+            val rootListing = DeviceManagementHelper.listFiles(context)
+            assertTrue(rootListing.isInternalStorage)
+            assertTrue(rootListing.entries.any { it.name == "DeviceDocs" && it.isDirectory })
 
-        // Path traversal must be rejected safely
-        val (_, traversalPreview) = DeviceManagementHelper.performFileAction(
-            context,
-            ControlMessage.FileActionRequest(
-                action = RemoteFileAction.PREVIEW_TEXT,
-                relativePath = "../../etc/passwd",
-            ),
-        )
-        assertNotNull(traversalPreview?.error)
+            // Hidden files excluded by default, visible when showHidden = true
+            val hiddenOff = DeviceManagementHelper.listFiles(context, "DeviceDocs", showHidden = false)
+            assertTrue(hiddenOff.entries.any { it.name == "rules.txt" })
+            assertFalse(hiddenOff.entries.any { it.name == ".secret_cache" })
 
-        // Clean up created folder
-        val (afterDelete, _) = DeviceManagementHelper.performFileAction(
-            context,
-            ControlMessage.FileActionRequest(
-                action = RemoteFileAction.DELETE,
-                relativePath = "FamilyDocs",
-            ),
-        )
-        assertFalse(afterDelete.entries.any { it.name == "FamilyDocs" })
+            val hiddenOn = DeviceManagementHelper.listFiles(context, "DeviceDocs", showHidden = true)
+            assertTrue(hiddenOn.entries.any { it.name == ".secret_cache" })
+
+            // PREVIEW_TEXT
+            val (_, preview) = DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.PREVIEW_TEXT,
+                    relativePath = "DeviceDocs/rules.txt",
+                ),
+            )
+            assertEquals("Device Wide File Manager Payload", preview?.textPreview)
+
+            // FileProvider share URI resolves cleanly for drag-and-drop / system share
+            val shareUri = DeviceManagementHelper.resolveLocalShareUri(context, "DeviceDocs/rules.txt")
+            assertNotNull(shareUri)
+
+            // RENAME
+            val (afterRename, _) = DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.RENAME,
+                    relativePath = "DeviceDocs/rules.txt",
+                    argument = "rules_renamed.txt",
+                ),
+            )
+            assertTrue(afterRename.entries.any { it.name == "rules_renamed.txt" })
+            assertFalse(afterRename.entries.any { it.name == "rules.txt" })
+
+            // COPY into MovedDocs
+            DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.COPY,
+                    relativePath = "DeviceDocs/rules_renamed.txt",
+                    destinationPath = "MovedDocs",
+                ),
+            )
+            val copiedList = DeviceManagementHelper.listFiles(context, "MovedDocs")
+            assertTrue(copiedList.entries.any { it.name == "rules_renamed.txt" })
+            assertTrue(DeviceManagementHelper.listFiles(context, "DeviceDocs").entries.any { it.name == "rules_renamed.txt" })
+
+            // MOVE .secret_cache into MovedDocs
+            DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.MOVE,
+                    relativePath = "DeviceDocs/.secret_cache",
+                    destinationPath = "MovedDocs",
+                ),
+            )
+            assertTrue(DeviceManagementHelper.listFiles(context, "MovedDocs", showHidden = true).entries.any { it.name == ".secret_cache" })
+            assertFalse(hiddenFile.exists())
+
+            // Path traversal must be rejected safely
+            val (_, traversalPreview) = DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.PREVIEW_TEXT,
+                    relativePath = "../../etc/passwd",
+                ),
+            )
+            assertNotNull(traversalPreview?.error)
+
+            // DELETE folder
+            val (afterDelete, _) = DeviceManagementHelper.performFileAction(
+                context,
+                ControlMessage.FileActionRequest(
+                    action = RemoteFileAction.DELETE,
+                    relativePath = "DeviceDocs",
+                ),
+            )
+            assertFalse(afterDelete.entries.any { it.name == "DeviceDocs" })
+        } finally {
+            sampleFile.delete()
+            hiddenFile.delete()
+            docsDir.deleteRecursively()
+            moveTargetDir.deleteRecursively()
+            DeviceManagementHelper.setAllFilesAccessForTesting(null)
+        }
     }
 
     @Test
@@ -911,7 +973,7 @@ class PermissionAndAppDetectionTest {
 
     @Test
     fun `device admin intent targets WiFiLinkDeviceAdminReceiver and inspector detects active admin`() = runBlocking {
-        assertFalse(WiFiLinkPermissionKind.DEVICE_ADMIN.isRequiredToOpenApp)
+        assertTrue(WiFiLinkPermissionKind.DEVICE_ADMIN.isRequiredToOpenApp)
         assertFalse(WiFiLinkPermissionKind.DEVICE_ADMIN.isSessionBased)
 
         val intent = com.example.ui.components.createAddDeviceAdminIntent(context)

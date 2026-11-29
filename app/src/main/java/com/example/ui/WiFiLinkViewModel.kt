@@ -818,11 +818,14 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refreshLocalFiles(relativePath: String = _localFileList.value.relativePath) {
+    fun refreshLocalFiles(
+        relativePath: String = _localFileList.value.relativePath,
+        showHidden: Boolean = false,
+    ) {
         if (!isAdvancedAuthorized()) return
         val treeUri = preferences.value.localStorageTreeUri
         viewModelScope.launch(Dispatchers.IO) {
-            _localFileList.value = DeviceManagementHelper.listFiles(appContext, relativePath, treeUri)
+            _localFileList.value = DeviceManagementHelper.listFiles(appContext, relativePath, treeUri, showHidden)
         }
     }
 
@@ -857,12 +860,12 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun createManagedFolder(isRemoteTab: Boolean, currentPath: String, folderName: String) {
-        if (!isAdvancedAuthorized() || folderName.isBlank()) return
+    fun renameManagedFile(isRemoteTab: Boolean, relativePath: String, newName: String) {
+        if (!isAdvancedAuthorized() || newName.isBlank()) return
         val req = ControlMessage.FileActionRequest(
-            action = RemoteFileAction.CREATE_FOLDER,
-            relativePath = currentPath,
-            argument = folderName.trim(),
+            action = RemoteFileAction.RENAME,
+            relativePath = relativePath,
+            argument = newName.trim(),
         )
         if (isRemoteTab) {
             if (connectionState.value is ConnectionState.Connected) {
@@ -876,50 +879,98 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun createManagedNote(isRemoteTab: Boolean, currentPath: String, fileName: String, content: String) {
-        if (!isAdvancedAuthorized()) return
-        val req = ControlMessage.FileActionRequest(
-            action = RemoteFileAction.CREATE_NOTE,
-            relativePath = currentPath,
-            argument = "${fileName.trim()}\n$content",
-        )
+    fun copyOrMoveManagedFiles(
+        isRemoteTab: Boolean,
+        sourcePaths: List<String>,
+        destinationDirPath: String,
+        isMove: Boolean,
+    ) {
+        if (!isAdvancedAuthorized() || sourcePaths.isEmpty()) return
+        val action = if (isMove) RemoteFileAction.MOVE else RemoteFileAction.COPY
         if (isRemoteTab) {
             if (connectionState.value is ConnectionState.Connected) {
-                container.client.sendCommand(req)
+                sourcePaths.forEach { path ->
+                    container.client.sendCommand(
+                        ControlMessage.FileActionRequest(
+                            action = action,
+                            relativePath = path,
+                            destinationPath = destinationDirPath,
+                        ),
+                    )
+                }
             }
         } else {
             val treeUri = preferences.value.localStorageTreeUri
             viewModelScope.launch(Dispatchers.IO) {
-                _localFileList.value = DeviceManagementHelper.performFileAction(appContext, req, treeUri).first
+                var latest = _localFileList.value
+                sourcePaths.forEach { path ->
+                    latest = DeviceManagementHelper.performFileAction(
+                        appContext,
+                        ControlMessage.FileActionRequest(
+                            action = action,
+                            relativePath = path,
+                            destinationPath = destinationDirPath,
+                        ),
+                        treeUri,
+                    ).first
+                }
+                _localFileList.value = latest
             }
         }
     }
 
     fun deleteManagedFile(isRemoteTab: Boolean, relativePath: String) {
-        if (!isAdvancedAuthorized()) return
-        val req = ControlMessage.FileActionRequest(
-            action = RemoteFileAction.DELETE,
-            relativePath = relativePath,
-        )
+        batchDeleteManagedFiles(isRemoteTab, listOf(relativePath))
+    }
+
+    fun batchDeleteManagedFiles(isRemoteTab: Boolean, relativePaths: List<String>) {
+        if (!isAdvancedAuthorized() || relativePaths.isEmpty()) return
         if (isRemoteTab) {
             if (connectionState.value is ConnectionState.Connected) {
-                container.client.sendCommand(req)
+                relativePaths.forEach { path ->
+                    container.client.sendCommand(
+                        ControlMessage.FileActionRequest(
+                            action = RemoteFileAction.DELETE,
+                            relativePath = path,
+                        ),
+                    )
+                }
             }
         } else {
             val treeUri = preferences.value.localStorageTreeUri
             viewModelScope.launch(Dispatchers.IO) {
-                _localFileList.value = DeviceManagementHelper.performFileAction(appContext, req, treeUri).first
+                var latest = _localFileList.value
+                relativePaths.forEach { path ->
+                    latest = DeviceManagementHelper.performFileAction(
+                        appContext,
+                        ControlMessage.FileActionRequest(
+                            action = RemoteFileAction.DELETE,
+                            relativePath = path,
+                        ),
+                        treeUri,
+                    ).first
+                }
+                _localFileList.value = latest
             }
         }
     }
 
     fun uploadLocalEntryToRemote(entry: RemoteFileEntry, destinationDirPath: String) {
-        if (!isAdvancedAuthorized() || entry.isDirectory) return
+        uploadLocalEntriesToRemote(listOf(entry), destinationDirPath)
+    }
+
+    fun uploadLocalEntriesToRemote(entries: List<RemoteFileEntry>, destinationDirPath: String) {
+        if (!isAdvancedAuthorized()) return
+        val files = entries.filterNot { it.isDirectory }
+        if (files.isEmpty()) return
         val treeUri = preferences.value.localStorageTreeUri
         viewModelScope.launch(Dispatchers.IO) {
-            val source = DeviceManagementHelper.openEntryInputStream(appContext, entry.relativePath, treeUri)
-                ?: return@launch
-            container.client.uploadFile(source, destinationDirPath)
+            files.forEach { entry ->
+                val source = DeviceManagementHelper.openEntryInputStream(appContext, entry.relativePath, treeUri)
+                if (source != null) {
+                    container.client.uploadFile(source, destinationDirPath)
+                }
+            }
         }
     }
 
@@ -933,9 +984,15 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun downloadRemoteEntryToLocal(entry: RemoteFileEntry) {
-        if (!isAdvancedAuthorized() || entry.isDirectory) return
+        downloadRemoteEntriesToLocal(listOf(entry))
+    }
+
+    fun downloadRemoteEntriesToLocal(entries: List<RemoteFileEntry>) {
+        if (!isAdvancedAuthorized()) return
         if (connectionState.value is ConnectionState.Connected) {
-            container.client.requestDownload(entry.relativePath, entry.name)
+            entries.filterNot { it.isDirectory }.forEach { entry ->
+                container.client.requestDownload(entry.relativePath, entry.name)
+            }
         }
     }
 

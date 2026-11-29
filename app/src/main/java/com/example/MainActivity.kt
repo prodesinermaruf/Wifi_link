@@ -455,7 +455,9 @@ fun WiFiLinkApp(
                 NavHost(
                     navController = navController,
                     startDestination = WiFiLinkRoute.SpeedDashboard,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
                 ) {
                     composable<WiFiLinkRoute.SpeedDashboard> {
                         SpeedDashboardScreen(
@@ -586,15 +588,15 @@ fun WiFiLinkApp(
                                 onDismissRevocations = viewModel::dismissPermissionRevocations,
                                 onClearIdentityChangeWarning = viewModel::clearIdentityChangeWarning,
                                 onSetLocalStorageTreeUri = viewModel::setLocalStorageTreeUri,
-                                onRefreshLocalFiles = viewModel::refreshLocalFiles,
+                                onRefreshLocalFiles = { path, showHidden -> viewModel.refreshLocalFiles(path, showHidden) },
                                 onRefreshRemoteFiles = viewModel::refreshRemoteFiles,
                                 onOpenFileEntry = viewModel::openFileEntry,
-                                onCreateFolder = viewModel::createManagedFolder,
-                                onCreateNote = viewModel::createManagedNote,
-                                onDeleteFileEntry = viewModel::deleteManagedFile,
-                                onUploadLocalEntry = viewModel::uploadLocalEntryToRemote,
+                                onRenameFileEntry = viewModel::renameManagedFile,
+                                onCopyOrMoveFiles = viewModel::copyOrMoveManagedFiles,
+                                onDeleteFileEntries = viewModel::batchDeleteManagedFiles,
+                                onUploadLocalEntries = viewModel::uploadLocalEntriesToRemote,
                                 onUploadPickedUri = viewModel::uploadPickedUriToRemote,
-                                onDownloadRemoteEntry = viewModel::downloadRemoteEntryToLocal,
+                                onDownloadRemoteEntries = viewModel::downloadRemoteEntriesToLocal,
                                 onDismissFilePreview = viewModel::clearFilePreview,
                                 onDismissTransferState = viewModel::clearFileTransferState,
                                 onRefreshApps = viewModel::refreshManagedApps,
@@ -622,6 +624,7 @@ fun WiFiLinkApp(
                             val hasUsageAccess = permissionSummary.stateFor(WiFiLinkPermissionKind.USAGE_STATS)?.isGranted == true
                             val hasAudioPermission = permissionSummary.stateFor(WiFiLinkPermissionKind.MICROPHONE)?.isGranted == true
                             val hasDeviceAdmin = permissionSummary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.isGranted == true
+                            val hasAllFilesAccess = permissionSummary.stateFor(WiFiLinkPermissionKind.ALL_FILES_ACCESS)?.isGranted == true
                             HostScreen(
                                 deviceName = preferences.deviceName,
                                 localFingerprint = identity?.fingerprint.orEmpty(),
@@ -639,6 +642,7 @@ fun WiFiLinkApp(
                                 isAudioPermissionGranted = hasAudioPermission,
                                 isStreamingAudio = isStreamingAudio,
                                 isDeviceAdminActive = hasDeviceAdmin,
+                                isAllFilesAccessGranted = hasAllFilesAccess,
                                 localActiveApp = localActiveApp,
                                 defaultTrustDuration = preferences.defaultTrustDuration,
                                 isExpandedWidth = widthSizeClass == WindowWidthSizeClass.Expanded,

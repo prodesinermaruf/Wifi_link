@@ -224,15 +224,15 @@ fun RemoteDashboardScreen(
     onDismissRevocations: () -> Unit,
     onClearIdentityChangeWarning: () -> Unit,
     onSetLocalStorageTreeUri: (String?) -> Unit,
-    onRefreshLocalFiles: (String) -> Unit,
+    onRefreshLocalFiles: (String, Boolean) -> Unit,
     onRefreshRemoteFiles: (String) -> Unit,
     onOpenFileEntry: (isRemoteTab: Boolean, RemoteFileEntry) -> Unit,
-    onCreateFolder: (isRemoteTab: Boolean, String, String) -> Unit,
-    onCreateNote: (isRemoteTab: Boolean, String, String, String) -> Unit,
-    onDeleteFileEntry: (isRemoteTab: Boolean, String) -> Unit,
-    onUploadLocalEntry: (RemoteFileEntry, String) -> Unit,
+    onRenameFileEntry: (isRemoteTab: Boolean, String, String) -> Unit,
+    onCopyOrMoveFiles: (isRemoteTab: Boolean, List<String>, String, Boolean) -> Unit,
+    onDeleteFileEntries: (isRemoteTab: Boolean, List<String>) -> Unit,
+    onUploadLocalEntries: (List<RemoteFileEntry>, String) -> Unit,
     onUploadPickedUri: (Uri, String) -> Unit,
-    onDownloadRemoteEntry: (RemoteFileEntry) -> Unit,
+    onDownloadRemoteEntries: (List<RemoteFileEntry>) -> Unit,
     onDismissFilePreview: () -> Unit,
     onDismissTransferState: () -> Unit,
     onRefreshApps: () -> Unit,
@@ -353,12 +353,12 @@ fun RemoteDashboardScreen(
                     onRefreshLocal = onRefreshLocalFiles,
                     onRefreshRemote = onRefreshRemoteFiles,
                     onOpenEntry = onOpenFileEntry,
-                    onCreateFolder = onCreateFolder,
-                    onCreateNote = onCreateNote,
-                    onDeleteEntry = onDeleteFileEntry,
-                    onUploadLocalEntry = onUploadLocalEntry,
+                    onRenameEntry = onRenameFileEntry,
+                    onCopyOrMoveEntries = onCopyOrMoveFiles,
+                    onDeleteEntries = onDeleteFileEntries,
+                    onUploadLocalEntries = onUploadLocalEntries,
                     onUploadPickedUri = onUploadPickedUri,
-                    onDownloadRemoteEntry = onDownloadRemoteEntry,
+                    onDownloadRemoteEntries = onDownloadRemoteEntries,
                     onDismissPreview = onDismissFilePreview,
                     onDismissTransferState = onDismissTransferState,
                     onBack = { actionRoute = RemoteActionRoute.NONE },
@@ -530,8 +530,8 @@ fun RemoteDashboardScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .testTag("remote_devices_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (permissionSummary.hasRevocationWarning) {
                             item {
@@ -779,7 +779,7 @@ private fun RemoteHubHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -875,7 +875,7 @@ private fun RemoteTopTabRow(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -964,15 +964,15 @@ private fun MainDeviceHeroCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MainDeviceHeroIllustration(platform = platform, isOnline = isOnline)
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1114,12 +1114,12 @@ private fun SixActionsGridCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RemoteActionTile(
                     icon = Icons.Filled.Visibility,
@@ -1142,7 +1142,7 @@ private fun SixActionsGridCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RemoteActionTile(
                     icon = Icons.Filled.Folder,
@@ -1165,7 +1165,7 @@ private fun SixActionsGridCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RemoteActionTile(
                     icon = Icons.Filled.AccessTime,
@@ -1215,7 +1215,7 @@ private fun RemoteActionTile(
         color = Color(0xCC0B162C),
         border = BorderStroke(1.dp, RemoteGlassStroke.copy(alpha = 0.85f)),
         modifier = modifier
-            .height(66.dp)
+            .height(56.dp)
             .testTag(testTag),
     ) {
         Row(
@@ -1369,25 +1369,27 @@ private fun ControlAnyDevicePromoCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             MultiDevicePromoIllustration()
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = "Auto-Connect Wi-Fi & Hotspot",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = RemoteTextPrimary,
                 )
                 Text(
-                    text = "Devices on the same Wi-Fi or mobile hotspot auto-connect with infinite access. Screen viewing and control use Accessibility without Screen Capture popups.",
+                    text = "Devices on the same Wi-Fi or hotspot auto-pair with Accessibility screen & control.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RemoteTextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Button(
                     onClick = onStartRemoteAccess,
@@ -1543,80 +1545,94 @@ private fun PermissionsManagementSubScreen(
     ) { _ ->
         onRecheckPermissions()
     }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .testTag("permissions_subscreen_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Persistent Permissions & Consent",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = RemoteTextPrimary,
+                        modifier = Modifier.testTag("permissions_subscreen_title"),
+                    )
+                    Text(
+                        text = "Status persists across launches and rechecks on reconnect.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RemoteTextMuted,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenSetupWizard,
+                    border = BorderStroke(1.dp, RemoteCyanGlow),
+                    modifier = Modifier.testTag("open_guided_setup_button"),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Persistent Permissions & Consent",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = RemoteTextPrimary,
-                            modifier = Modifier.testTag("permissions_subscreen_title"),
-                        )
-                        Text(
-                            text = "Status persists across launches and is rechecked automatically on reconnect.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RemoteTextMuted,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onOpenSetupWizard,
-                        border = BorderStroke(1.dp, RemoteCyanGlow),
-                        modifier = Modifier.testTag("open_guided_setup_button"),
-                    ) {
-                        Text("Setup Guide", color = RemoteCyanGlow)
-                    }
+                    Text("Setup Guide", color = RemoteCyanGlow)
                 }
             }
 
-            items(summary.persistentStates, key = { it.kind.name }) { state ->
-                PermissionChecklistRow(
-                    state = state,
-                    onAction = {
-                        launchPermissionRequest(
-                            context = context,
-                            kind = state.kind,
-                            requestNotificationPermission = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            },
-                            requestCameraPermission = {
-                                cameraLauncher.launch(Manifest.permission.CAMERA)
-                            },
-                            requestAudioPermission = {
-                                audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            },
-                            requestScreenCapturePermission = {
-                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                                if (mpm != null) {
-                                    mediaProjectionLauncher.launch(createEntireScreenCaptureIntent(mpm))
-                                }
-                            },
-                            requestDeviceAdmin = {
-                                launchDeviceAdminActivation(context) { intent ->
-                                    deviceAdminLauncher.launch(intent)
-                                }
-                            },
-                        )
-                    },
-                )
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("permissions_subscreen_list"),
+                contentPadding = PaddingValues(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(summary.persistentStates, key = { it.kind.name }) { state ->
+                    PermissionChecklistRow(
+                        state = state,
+                        onAction = {
+                            launchPermissionRequest(
+                                context = context,
+                                kind = state.kind,
+                                requestNotificationPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                requestCameraPermission = {
+                                    cameraLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                requestAudioPermission = {
+                                    audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                requestScreenCapturePermission = {
+                                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                    if (mpm != null) {
+                                        mediaProjectionLauncher.launch(createEntireScreenCaptureIntent(mpm))
+                                    }
+                                },
+                                requestDeviceAdmin = {
+                                    launchDeviceAdminActivation(context) { intent ->
+                                        deviceAdminLauncher.launch(intent)
+                                    }
+                                },
+                                requestLegacyStorage = {
+                                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                },
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -1633,50 +1649,64 @@ private fun RemoteTrustedDevicesSubScreen(
     onConnectTrusted: (TrustedPeerEntity) -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 760.dp),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "Trusted Devices",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = RemoteTextPrimary,
                 )
                 Text(
-                    text = "Devices paired over Wi-Fi or Hotspot stay active with infinite access and reconnect automatically until revoked.",
+                    text = "Paired Wi-Fi or Hotspot devices stay trusted until revoked.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RemoteTextMuted,
                 )
             }
-        }
 
-        if (trustedPeers.isEmpty()) {
-            item {
-                GlassNavyCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Filled.Shield, null, tint = RemoteCyanGlow, modifier = Modifier.size(36.dp))
-                        Text("No Trusted Devices Yet", color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Any WiFiLink device on the same Wi-Fi or hotspot auto-pairs here with infinite access.",
-                            color = RemoteTextMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+            if (trustedPeers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GlassNavyCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Shield, null, tint = RemoteCyanGlow, modifier = Modifier.size(34.dp))
+                            Text("No Trusted Devices Yet", color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Any WiFiLink device on the same Wi-Fi or hotspot auto-pairs here with infinite access.",
+                                color = RemoteTextMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            items(trustedPeers, key = { it.peerId }) { peer ->
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(trustedPeers, key = { it.peerId }) { peer ->
                 val status = evaluateTrustStatus(peer)
                 val platform = runCatching { DevicePlatform.valueOf(peer.platform) }.getOrDefault(DevicePlatform.ANDROID_PHONE)
 
@@ -1752,3 +1782,6 @@ private fun RemoteTrustedDevicesSubScreen(
         }
     }
 }
+}
+}
+

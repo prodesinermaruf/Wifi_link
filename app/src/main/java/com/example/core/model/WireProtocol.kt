@@ -205,8 +205,11 @@ sealed interface ControlMessage {
         val relativePath: String,
         val entries: List<RemoteFileEntry> = emptyList(),
         val error: String? = null,
-        val rootLabel: String = "WiFiLink Shared",
+        val rootLabel: String = "Internal Storage",
         val isInternalStorage: Boolean = false,
+        val freeBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val storageRootPath: String? = null,
     ) : ControlMessage
 
     @Serializable
@@ -215,6 +218,7 @@ sealed interface ControlMessage {
         val action: RemoteFileAction,
         val relativePath: String,
         val argument: String? = null,
+        val destinationPath: String? = null,
     ) : ControlMessage
 
     @Serializable
@@ -296,8 +300,9 @@ sealed interface ControlMessage {
 @Serializable
 enum class RemoteFileAction {
     PREVIEW_TEXT,
-    CREATE_FOLDER,
-    CREATE_NOTE,
+    RENAME,
+    COPY,
+    MOVE,
     DELETE,
 }
 

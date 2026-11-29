@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
@@ -108,6 +109,7 @@ fun permissionIcon(kind: WiFiLinkPermissionKind): ImageVector = when (kind) {
     WiFiLinkPermissionKind.ACCESSIBILITY -> Icons.Filled.TouchApp
     WiFiLinkPermissionKind.SCREEN_CAPTURE -> Icons.Filled.Cast
     WiFiLinkPermissionKind.DEVICE_ADMIN -> Icons.Filled.AdminPanelSettings
+    WiFiLinkPermissionKind.ALL_FILES_ACCESS -> Icons.Filled.FolderOpen
 }
 
 fun isDeviceAdminActive(context: Context): Boolean {
@@ -177,6 +179,25 @@ fun createEntireScreenCaptureIntent(mediaProjectionManager: MediaProjectionManag
         mediaProjectionManager.createScreenCaptureIntent()
     }
 
+fun launchAllFilesAccessRequest(
+    context: Context,
+    requestLegacyWriteStorage: () -> Unit = {},
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(appIntent) }
+            .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+    } else {
+        requestLegacyWriteStorage()
+    }
+}
+
 fun launchPermissionRequest(
     context: Context,
     kind: WiFiLinkPermissionKind,
@@ -185,6 +206,7 @@ fun launchPermissionRequest(
     requestAudioPermission: () -> Unit = {},
     requestScreenCapturePermission: () -> Unit = {},
     requestDeviceAdmin: () -> Unit = { launchDeviceAdminActivation(context) },
+    requestLegacyStorage: () -> Unit = {},
 ) {
     when (kind) {
         WiFiLinkPermissionKind.NOTIFICATIONS -> {
@@ -214,6 +236,7 @@ fun launchPermissionRequest(
         }
         WiFiLinkPermissionKind.SCREEN_CAPTURE -> requestScreenCapturePermission()
         WiFiLinkPermissionKind.DEVICE_ADMIN -> requestDeviceAdmin()
+        WiFiLinkPermissionKind.ALL_FILES_ACCESS -> launchAllFilesAccessRequest(context, requestLegacyStorage)
     }
 }
 
@@ -500,6 +523,11 @@ fun PermissionSetupDialog(
     ) { _ ->
         onRecheckPermissions()
     }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -546,6 +574,9 @@ fun PermissionSetupDialog(
                                     launchDeviceAdminActivation(context) { intent ->
                                         deviceAdminLauncher.launch(intent)
                                     }
+                                },
+                                requestLegacyStorage = {
+                                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                 },
                             )
                         },
@@ -608,19 +639,19 @@ fun PermissionChecklistRow(
             .testTag("permission_row_${state.kind.name}"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = if (state.isGranted) Icons.Filled.CheckCircle else permissionIcon(state.kind),
                     contentDescription = null,
                     tint = badgeColor,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -639,6 +670,8 @@ fun PermissionChecklistRow(
                 text = state.kind.whyNeeded,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
 
             // Show action button whenever a required/persistent permission is NOT granted
@@ -649,6 +682,7 @@ fun PermissionChecklistRow(
                 ) {
                     OutlinedButton(
                         onClick = onAction,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("grant_permission_${state.kind.name}"),
                     ) {
                         Text(state.actionHint)
@@ -842,10 +876,14 @@ fun MandatoryPermissionGateScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val statusColors = LocalStatusColors.current
+    val inspector = remember(context) { com.example.core.permissions.AndroidPermissionSystemInspector(context) }
     val autoChainActive = remember { androidx.compose.runtime.mutableStateOf(false) }
     val allowSettingsChain = remember { androidx.compose.runtime.mutableStateOf(false) }
     val firstOpenRuntimePrompted = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val promptedInChain = remember { androidx.compose.runtime.mutableStateListOf<WiFiLinkPermissionKind>() }
+    val pendingSettingsKind = remember { androidx.compose.runtime.mutableStateOf<WiFiLinkPermissionKind?>(null) }
 
     val requiredStates = summary.requiredToOpenStates
     val grantedCount = requiredStates.count { it.isGranted }
@@ -854,47 +892,63 @@ fun MandatoryPermissionGateScreen(
 
     lateinit var triggerGrantFor: (WiFiLinkPermissionKind) -> Unit
 
-    fun continueAutoChainAfterRuntimePrompt() {
+    fun nextChainedKind(): WiFiLinkPermissionKind? {
+        val ordered = listOf(
+            WiFiLinkPermissionKind.NOTIFICATIONS,
+            WiFiLinkPermissionKind.CAMERA,
+            WiFiLinkPermissionKind.MICROPHONE,
+            WiFiLinkPermissionKind.DEVICE_ADMIN,
+            WiFiLinkPermissionKind.ALL_FILES_ACCESS,
+            WiFiLinkPermissionKind.USAGE_STATS,
+            WiFiLinkPermissionKind.ACCESSIBILITY,
+        )
+        return ordered.firstOrNull { kind ->
+            val isSettingsOrAdmin = kind == WiFiLinkPermissionKind.DEVICE_ADMIN ||
+                (kind == WiFiLinkPermissionKind.ALL_FILES_ACCESS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ||
+                kind == WiFiLinkPermissionKind.USAGE_STATS ||
+                kind == WiFiLinkPermissionKind.ACCESSIBILITY
+            (!isSettingsOrAdmin || allowSettingsChain.value) &&
+                kind !in promptedInChain &&
+                !inspector.isGranted(kind)
+        }
+    }
+
+    fun isSettingsStep(kind: WiFiLinkPermissionKind): Boolean {
+        return kind == WiFiLinkPermissionKind.USAGE_STATS ||
+            kind == WiFiLinkPermissionKind.ACCESSIBILITY ||
+            (kind == WiFiLinkPermissionKind.ALL_FILES_ACCESS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+    }
+
+    fun advanceAutoChain() {
         onRecheckPermissions()
         if (!autoChainActive.value) return
-        val hasCamera = androidx.core.content.ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasCamera) {
-            triggerGrantFor(WiFiLinkPermissionKind.CAMERA)
+        val next = nextChainedKind()
+        if (next == null) {
+            autoChainActive.value = false
+            allowSettingsChain.value = false
+            pendingSettingsKind.value = null
+            promptedInChain.clear()
             return
         }
-        val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasAudio) {
-            triggerGrantFor(WiFiLinkPermissionKind.MICROPHONE)
-            return
+        promptedInChain.add(next)
+        if (isSettingsStep(next)) {
+            pendingSettingsKind.value = next
         }
-        val shouldOpenSettings = allowSettingsChain.value
-        autoChainActive.value = false
-        allowSettingsChain.value = false
-        if (shouldOpenSettings) {
-            val nextSpecial = summary.missingRequiredPermissions.firstOrNull {
-                it.kind == WiFiLinkPermissionKind.USAGE_STATS || it.kind == WiFiLinkPermissionKind.ACCESSIBILITY
-            }
-            if (nextSpecial != null) {
-                triggerGrantFor(nextSpecial.kind)
-            }
-        }
+        triggerGrantFor(next)
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> continueAutoChainAfterRuntimePrompt() }
+    ) { _ -> advanceAutoChain() }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> continueAutoChainAfterRuntimePrompt() }
+    ) { _ -> advanceAutoChain() }
     val audioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> continueAutoChainAfterRuntimePrompt() }
+    ) { _ -> advanceAutoChain() }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> advanceAutoChain() }
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -906,7 +960,28 @@ fun MandatoryPermissionGateScreen(
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { _ ->
-        onRecheckPermissions()
+        advanceAutoChain()
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                onRecheckPermissions()
+                val pending = pendingSettingsKind.value
+                if (pending != null) {
+                    pendingSettingsKind.value = null
+                    if (autoChainActive.value && inspector.isGranted(pending)) {
+                        advanceAutoChain()
+                    } else {
+                        autoChainActive.value = false
+                        allowSettingsChain.value = false
+                        promptedInChain.clear()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     triggerGrantFor = { kind ->
@@ -917,7 +992,7 @@ fun MandatoryPermissionGateScreen(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
-                    continueAutoChainAfterRuntimePrompt()
+                    advanceAutoChain()
                 }
             },
             requestCameraPermission = {
@@ -937,6 +1012,9 @@ fun MandatoryPermissionGateScreen(
                     deviceAdminLauncher.launch(intent)
                 }
             },
+            requestLegacyStorage = {
+                legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            },
         )
     }
 
@@ -949,22 +1027,26 @@ fun MandatoryPermissionGateScreen(
         }
     }
 
-    // On first time open, automatically start runtime permission prompts if not yet granted
+    // On first time open, automatically start granting all missing permissions in sequence
     androidx.compose.runtime.LaunchedEffect(summary.lastRecheckedMs) {
         if (summary.lastRecheckedMs > 0L &&
             !summary.setupAcknowledged &&
             !firstOpenRuntimePrompted.value
         ) {
-            val firstRuntime = summary.missingRequiredPermissions.firstOrNull {
-                it.kind == WiFiLinkPermissionKind.NOTIFICATIONS ||
-                    it.kind == WiFiLinkPermissionKind.CAMERA ||
-                    it.kind == WiFiLinkPermissionKind.MICROPHONE
-            }
             firstOpenRuntimePrompted.value = true
-            if (firstRuntime != null) {
-                autoChainActive.value = true
+            promptedInChain.clear()
+            autoChainActive.value = true
+            allowSettingsChain.value = true
+            val first = nextChainedKind()
+            if (first != null) {
+                promptedInChain.add(first)
+                if (isSettingsStep(first)) {
+                    pendingSettingsKind.value = first
+                }
+                triggerGrantFor(first)
+            } else {
+                autoChainActive.value = false
                 allowSettingsChain.value = false
-                triggerGrantFor(firstRuntime.kind)
             }
         }
     }
@@ -986,14 +1068,21 @@ fun MandatoryPermissionGateScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (nextMissing != null) {
                         Button(
                             onClick = {
+                                promptedInChain.clear()
+                                promptedInChain.add(nextMissing.kind)
                                 autoChainActive.value = true
                                 allowSettingsChain.value = true
+                                pendingSettingsKind.value = if (isSettingsStep(nextMissing.kind)) {
+                                    nextMissing.kind
+                                } else {
+                                    null
+                                }
                                 triggerGrantFor(nextMissing.kind)
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -1049,144 +1138,151 @@ fun MandatoryPermissionGateScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 720.dp)
-                    .testTag("mandatory_permission_gate_list"),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item {
-                    GlassNavyCard(
-                        borderBrush = Brush.linearGradient(
-                            listOf(RemoteCyanGlow.copy(alpha = 0.65f), RemoteElectricBlue.copy(alpha = 0.55f)),
-                        ),
+                // Pinned Header & Progress Card (never scrolls away while granting permissions)
+                GlassNavyCard(
+                    borderBrush = Brush.linearGradient(
+                        listOf(RemoteCyanGlow.copy(alpha = 0.65f), RemoteElectricBlue.copy(alpha = 0.55f)),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    WiFiLinkBrandWavesIcon(size = 34.dp)
-                                    Column {
-                                        Text(
-                                            text = "All Permissions Required",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = RemoteTextPrimary,
-                                            modifier = Modifier.testTag("mandatory_gate_title"),
-                                        )
-                                        Text(
-                                            text = "App locked until all required Android permissions are granted",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = RemoteCyanGlow,
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = statusColors.dangerContainer,
-                                    border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = "App locked",
-                                            tint = statusColors.danger,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = "Locked",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = statusColors.danger,
-                                        )
-                                    }
+                                WiFiLinkBrandWavesIcon(size = 28.dp)
+                                Column {
+                                    Text(
+                                        text = "All Permissions Required",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = RemoteTextPrimary,
+                                        modifier = Modifier.testTag("mandatory_gate_title"),
+                                    )
+                                    Text(
+                                        text = "Grant every required permission to unlock WiFiLink",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RemoteCyanGlow,
+                                    )
                                 }
                             }
-
-                            Text(
-                                text = "WiFiLink does not open or run any features without every required Android permission enabled. If any permission is revoked, WiFiLink locks again automatically. Screen Capture permission is turned off — Accessibility Screen Mirroring is used automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RemoteTextMuted,
-                            )
-
-                            LinearProgressIndicator(
-                                progress = { grantedCount.toFloat() / totalCount.toFloat() },
-                                color = RemoteCyanGlow,
-                                trackColor = Color(0x331E293B),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(CircleShape),
-                            )
-
-                            Text(
-                                text = "$grantedCount of $totalCount Required Permissions Granted",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = if (grantedCount == totalCount) statusColors.healthy else RemoteCyanGlow,
-                                modifier = Modifier.testTag("mandatory_gate_progress_text"),
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = statusColors.dangerContainer,
+                                border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "App locked",
+                                        tint = statusColors.danger,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Locked",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = statusColors.danger,
+                                    )
+                                }
+                            }
                         }
+
+                        Text(
+                            text = "Screen Capture remains OFF by default — Accessibility mirroring is used automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RemoteTextMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+
+                        LinearProgressIndicator(
+                            progress = { grantedCount.toFloat() / totalCount.toFloat() },
+                            color = RemoteCyanGlow,
+                            trackColor = Color(0x331E293B),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape),
+                        )
+
+                        Text(
+                            text = "$grantedCount of $totalCount Required Permissions Granted",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = if (grantedCount == totalCount) statusColors.healthy else RemoteCyanGlow,
+                            modifier = Modifier.testTag("mandatory_gate_progress_text"),
+                        )
                     }
                 }
 
                 if (summary.hasRevocationWarning) {
-                    item {
-                        val revokedNames = summary.revokedPermissions.joinToString(", ") { it.title }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = statusColors.dangerContainer,
-                            border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("mandatory_gate_revocation_alert"),
+                    val revokedNames = summary.revokedPermissions.joinToString(", ") { it.title }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = statusColors.dangerContainer,
+                        border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mandatory_gate_revocation_alert"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Warning,
-                                    contentDescription = "Revoked permission alert",
-                                    tint = statusColors.danger,
-                                )
-                                Text(
-                                    text = "Access revoked or reset for: $revokedNames. Re-grant to unlock WiFiLink.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RemoteTextPrimary,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "Revoked permission alert",
+                                tint = statusColors.danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Access revoked for: $revokedNames. Re-grant to unlock WiFiLink.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RemoteTextPrimary,
+                            )
                         }
                     }
                 }
 
-                items(requiredStates, key = { it.kind.name }) { item ->
-                    PermissionChecklistRow(
-                        state = item,
-                        onAction = { triggerGrantFor(item.kind) },
-                    )
-                }
-
-                item {
-                    DeviceAdminActivationCard(
-                        isDeviceAdminActive = summary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.isGranted == true,
-                        onRecheckPermissions = onRecheckPermissions,
-                    )
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("mandatory_permission_gate_list"),
+                    contentPadding = PaddingValues(bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(requiredStates, key = { it.kind.name }) { item ->
+                        PermissionChecklistRow(
+                            state = item,
+                            onAction = {
+                                autoChainActive.value = false
+                                allowSettingsChain.value = false
+                                pendingSettingsKind.value = null
+                                promptedInChain.clear()
+                                triggerGrantFor(item.kind)
+                            },
+                        )
+                    }
                 }
             }
         }

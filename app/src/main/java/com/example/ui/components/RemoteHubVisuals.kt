@@ -142,7 +142,7 @@ fun MainDeviceHeroIllustration(
     )
 
     Box(
-        modifier = modifier.size(width = 76.dp, height = 104.dp),
+        modifier = modifier.size(width = 62.dp, height = 82.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -239,7 +239,7 @@ fun MainDeviceHeroIllustration(
 
 @Composable
 fun MultiDevicePromoIllustration(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(width = 114.dp, height = 84.dp)) {
+    Canvas(modifier = modifier.size(width = 86.dp, height = 64.dp)) {
         val w = size.width
         val h = size.height
 

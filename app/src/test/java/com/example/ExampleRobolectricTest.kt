@@ -47,11 +47,17 @@ class ExampleRobolectricTest {
             Manifest.permission.POST_NOTIFICATIONS,
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
         )
         if (granted) {
             shadowApp.grantPermissions(*perms)
         } else {
             shadowApp.denyPermissions(*perms)
+        }
+        com.example.host.DeviceManagementHelper.setAllFilesAccessForTesting(granted)
+        if (granted) {
+            @Suppress("DEPRECATION")
+            android.os.Environment.getExternalStorageDirectory().mkdirs()
         }
         val appOps = app.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val shadowOps = Shadows.shadowOf(appOps)
@@ -71,6 +77,13 @@ class ExampleRobolectricTest {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             if (granted) ComponentName(app, RemoteInputAccessibilityService::class.java).flattenToString() else "",
         )
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        val admin = ComponentName(app, com.example.host.WiFiLinkDeviceAdminReceiver::class.java)
+        if (granted) {
+            Shadows.shadowOf(dpm).setActiveAdmin(admin)
+        } else {
+            runCatching { dpm.removeActiveAdmin(admin) }
+        }
         HostForegroundService.setSharingScreenForTesting(false)
     }
 
@@ -103,6 +116,7 @@ class ExampleRobolectricTest {
         app.container.client.disconnect("Test teardown")
         app.container.server.stop()
         setAllRequiredPermissionsGranted(app, true)
+        com.example.host.DeviceManagementHelper.setAllFilesAccessForTesting(null)
         runBlocking {
             withContext(Dispatchers.IO) {
                 app.container.authRepository.logout()
@@ -164,9 +178,19 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("mandatory_permission_gate").assertIsDisplayed()
         composeRule.onNodeWithTag("speed_dashboard_title").assertDoesNotExist()
 
-        // Grant the 5th persistent permission with Screen Capture still OFF -> unlocks immediately!
+        // Grant the remaining persistent permissions (RECORD_AUDIO + DEVICE_ADMIN + ALL_FILES_ACCESS) with Screen Capture still OFF -> unlocks immediately!
         assertFalse(HostForegroundService.isSharingScreen.value)
-        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
+        com.example.host.DeviceManagementHelper.setAllFilesAccessForTesting(true)
+        @Suppress("DEPRECATION")
+        android.os.Environment.getExternalStorageDirectory().mkdirs()
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        Shadows.shadowOf(dpm).setActiveAdmin(
+            ComponentName(app, com.example.host.WiFiLinkDeviceAdminReceiver::class.java),
+        )
         composeRule.onNodeWithTag("recheck_permissions_gate_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             runCatching {
@@ -348,26 +372,39 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pro_account_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("main_device_card").assertIsDisplayed()
 
-        // Verify dual-tab File Manager sub-screen
-        composeRule.onNodeWithTag("remote_devices_list")
-            .performScrollToNode(hasTestTag("action_card_file_manager"))
-        composeRule.onNodeWithTag("action_card_file_manager").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("file_manager_title").assertIsDisplayed()
-        composeRule.onNodeWithTag("file_tab_connected_device").assertIsDisplayed()
-        composeRule.onNodeWithTag("file_tab_this_device").assertIsDisplayed()
-        composeRule.onNodeWithTag("pick_and_send_file_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("file_tab_this_device").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("choose_internal_storage_button").assertIsDisplayed()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            runCatching {
-                composeRule.onNodeWithText("WiFiLink_Shared_Info.txt").assertIsDisplayed()
-                true
-            }.getOrDefault(false)
+        // Verify full Device File Manager sub-screen (NO Note / Create Folder options, includes full storage + drag-and-drop share + search/sort)
+        @Suppress("DEPRECATION")
+        val extRoot = android.os.Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val seededDeviceFile = java.io.File(extRoot, "WiFiLink_Device_Sample.txt").apply {
+            writeText("Full device storage accessible")
         }
-        composeRule.onNodeWithTag("action_subscreen_back_button").performClick()
-        composeRule.waitForIdle()
+        try {
+            composeRule.onNodeWithTag("remote_devices_list")
+                .performScrollToNode(hasTestTag("action_card_file_manager"))
+            composeRule.onNodeWithTag("action_card_file_manager").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("file_manager_title").assertIsDisplayed()
+            composeRule.onNodeWithTag("file_tab_connected_device").assertIsDisplayed()
+            composeRule.onNodeWithTag("file_tab_this_device").assertIsDisplayed()
+            composeRule.onNodeWithTag("new_folder_button").assertDoesNotExist()
+            composeRule.onNodeWithTag("new_note_button").assertDoesNotExist()
+            composeRule.onNodeWithTag("pick_and_send_file_button").assertIsDisplayed()
+            composeRule.onNodeWithTag("file_tab_this_device").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("choose_internal_storage_button").assertIsDisplayed()
+            composeRule.onNodeWithTag("file_search_input").assertIsDisplayed()
+            composeRule.onNodeWithTag("file_sort_chip").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithText("WiFiLink_Device_Sample.txt").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+            composeRule.onNodeWithTag("action_subscreen_back_button").performClick()
+            composeRule.waitForIdle()
+        } finally {
+            seededDeviceFile.delete()
+        }
 
         // Verify App Management sub-screen
         composeRule.onNodeWithTag("remote_devices_list")
@@ -465,11 +502,24 @@ class ExampleRobolectricTest {
     @Test
     fun `clicking give administrator permission launches system device admin prompt`() {
         val app = ApplicationProvider.getApplicationContext<WiFiLinkApplication>()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("speed_dashboard_title").assertIsDisplayed()
-        composeRule.onNodeWithTag("speed_dashboard_list")
-            .performScrollToNode(hasTestTag("activate_device_admin_button"))
-        composeRule.onNodeWithTag("activate_device_admin_button").performClick()
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        val admin = ComponentName(app, com.example.host.WiFiLinkDeviceAdminReceiver::class.java)
+        runCatching { dpm.removeActiveAdmin(admin) }
+        runBlocking {
+            withContext(Dispatchers.IO) {
+                app.container.permissionStatusMonitor.recheckPermissions()
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("mandatory_permission_gate").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("speed_dashboard_title").assertDoesNotExist()
+        composeRule.onNodeWithTag("mandatory_permission_gate_list")
+            .performScrollToNode(hasTestTag("grant_permission_DEVICE_ADMIN"))
+        composeRule.onNodeWithTag("grant_permission_DEVICE_ADMIN").performClick()
         composeRule.waitForIdle()
 
         val started = Shadows.shadowOf(composeRule.activity).nextStartedActivity
@@ -478,9 +528,6 @@ class ExampleRobolectricTest {
         val component = started?.getParcelableExtra<ComponentName>(
             android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN,
         )
-        assertEquals(
-            ComponentName(app, com.example.host.WiFiLinkDeviceAdminReceiver::class.java),
-            component,
-        )
+        assertEquals(admin, component)
     }
 }

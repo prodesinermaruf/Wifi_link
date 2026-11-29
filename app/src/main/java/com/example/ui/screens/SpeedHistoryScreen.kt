@@ -54,81 +54,81 @@ fun SpeedHistoryScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .testTag("speed_history_list"),
-            contentPadding = PaddingValues(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "Speed History",
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.testTag("speed_history_title"),
-                        )
-                        Text(
-                            text = "Measured results stored locally for $username",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (history.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onClearHistory,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
-                            border = BorderStroke(1.dp, statusColors.danger),
-                            modifier = Modifier.testTag("clear_speed_history_button"),
-                        ) {
-                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Clear")
-                        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Speed History",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.testTag("speed_history_title"),
+                    )
+                    Text(
+                        text = "Measured results stored locally for $username",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (history.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onClearHistory,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
+                        border = BorderStroke(1.dp, statusColors.danger),
+                        modifier = Modifier.testTag("clear_speed_history_button"),
+                    ) {
+                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear")
                     }
                 }
             }
 
             if (history.isNotEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, statusColors.hairlineBorder),
-                        modifier = Modifier.fillMaxWidth(),
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, statusColors.hairlineBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            SummaryStat("Tests", "${history.size}")
-                            SummaryStat(
-                                "Peak DL",
-                                bestDownload?.let { String.format(Locale.US, "%.1f Mbps", it) } ?: "--",
-                            )
-                            SummaryStat(
-                                "Avg DL",
-                                avgDownload?.let { String.format(Locale.US, "%.1f Mbps", it) } ?: "--",
-                            )
-                            SummaryStat(
-                                "Avg Ping",
-                                avgPing?.let { String.format(Locale.US, "%.0f ms", it) } ?: "--",
-                            )
-                        }
+                        SummaryStat("Tests", "${history.size}")
+                        SummaryStat(
+                            "Peak DL",
+                            bestDownload?.let { String.format(Locale.US, "%.1f Mbps", it) } ?: "--",
+                        )
+                        SummaryStat(
+                            "Avg DL",
+                            avgDownload?.let { String.format(Locale.US, "%.1f Mbps", it) } ?: "--",
+                        )
+                        SummaryStat(
+                            "Avg Ping",
+                            avgPing?.let { String.format(Locale.US, "%.0f ms", it) } ?: "--",
+                        )
                     }
                 }
             }
 
             if (history.isEmpty()) {
-                item {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -156,43 +156,51 @@ fun SpeedHistoryScreen(
                     }
                 }
             } else {
-                items(history, key = { it.id }) { item ->
-                    val fmt = SimpleDateFormat("MMM d, yyyy · HH:mm:ss", Locale.getDefault())
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, statusColors.hairlineBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("speed_history_item_${item.id}"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("speed_history_list"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(history, key = { it.id }) { item ->
+                        val fmt = SimpleDateFormat("MMM d, yyyy · HH:mm:ss", Locale.getDefault())
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, statusColors.hairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("speed_history_item_${item.id}"),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = fmt.format(Date(item.timestampMs)),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                Text(
-                                    text = "${item.transportLabel} · ${item.endpointLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                SummaryStat("Download", String.format(Locale.US, "%.2f Mbps", item.downloadMbps))
-                                SummaryStat("Upload", String.format(Locale.US, "%.2f Mbps", item.uploadMbps))
-                                SummaryStat("Ping", String.format(Locale.US, "%.1f ms", item.pingMs))
-                                SummaryStat("Jitter", String.format(Locale.US, "%.1f ms", item.jitterMs))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = fmt.format(Date(item.timestampMs)),
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    Text(
+                                        text = "${item.transportLabel} · ${item.endpointLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    SummaryStat("Download", String.format(Locale.US, "%.2f Mbps", item.downloadMbps))
+                                    SummaryStat("Upload", String.format(Locale.US, "%.2f Mbps", item.uploadMbps))
+                                    SummaryStat("Ping", String.format(Locale.US, "%.1f ms", item.pingMs))
+                                    SummaryStat("Jitter", String.format(Locale.US, "%.1f ms", item.jitterMs))
+                                }
                             }
                         }
                     }

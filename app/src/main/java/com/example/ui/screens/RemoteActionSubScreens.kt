@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -9,11 +10,16 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +32,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,44 +47,61 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,22 +117,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.core.data.AppPreferences
 import com.example.core.data.ConnectionHistoryEntity
 import com.example.core.model.ActiveAppInfo
@@ -201,7 +239,57 @@ private fun ActionSubScreenScaffold(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class FileCategoryFilter(val label: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    AUDIO("Audio"),
+    DOCS("Docs"),
+    APKS("APKs"),
+    ARCHIVES("Archives"),
+}
+
+private enum class FileSortOrder(val label: String) {
+    NAME("Name"),
+    SIZE("Size"),
+    DATE("Newest"),
+    TYPE("Type"),
+}
+
+private data class FileClipboardState(
+    val isRemoteTab: Boolean,
+    val paths: List<String>,
+    val isMove: Boolean,
+)
+
+private fun formatFileBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+    bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    else -> String.format(Locale.US, "%.2f GB", bytes / (1024f * 1024f * 1024f))
+}
+
+private fun formatFileTimestamp(ms: Long): String {
+    if (ms <= 0L) return ""
+    return SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(ms))
+}
+
+private fun matchesCategory(entry: RemoteFileEntry, filter: FileCategoryFilter): Boolean {
+    if (filter == FileCategoryFilter.ALL || entry.isDirectory) return true
+    val ext = entry.name.substringAfterLast('.', "").lowercase()
+    val mime = entry.mimeType.orEmpty().lowercase()
+    return when (filter) {
+        FileCategoryFilter.ALL -> true
+        FileCategoryFilter.IMAGES -> mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+        FileCategoryFilter.VIDEOS -> mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "3gp")
+        FileCategoryFilter.AUDIO -> mime.startsWith("audio/") || ext in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
+        FileCategoryFilter.DOCS -> mime.startsWith("text/") || mime.contains("pdf") || ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json", "xml")
+        FileCategoryFilter.APKS -> ext == "apk" || mime.contains("android.package-archive")
+        FileCategoryFilter.ARCHIVES -> ext in setOf("zip", "rar", "7z", "tar", "gz")
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun FileManagerActionScreen(
     targetName: String,
@@ -214,15 +302,15 @@ fun FileManagerActionScreen(
     localStorageTreeUri: String?,
     fileTransferState: FileTransferProgress?,
     onSetLocalStorageTreeUri: (String?) -> Unit,
-    onRefreshLocal: (String) -> Unit,
+    onRefreshLocal: (String, Boolean) -> Unit,
     onRefreshRemote: (String) -> Unit,
     onOpenEntry: (isRemoteTab: Boolean, RemoteFileEntry) -> Unit,
-    onCreateFolder: (isRemoteTab: Boolean, String, String) -> Unit,
-    onCreateNote: (isRemoteTab: Boolean, String, String, String) -> Unit,
-    onDeleteEntry: (isRemoteTab: Boolean, String) -> Unit,
-    onUploadLocalEntry: (RemoteFileEntry, String) -> Unit,
+    onRenameEntry: (isRemoteTab: Boolean, String, String) -> Unit,
+    onCopyOrMoveEntries: (isRemoteTab: Boolean, List<String>, String, Boolean) -> Unit,
+    onDeleteEntries: (isRemoteTab: Boolean, List<String>) -> Unit,
+    onUploadLocalEntries: (List<RemoteFileEntry>, String) -> Unit,
     onUploadPickedUri: (Uri, String) -> Unit,
-    onDownloadRemoteEntry: (RemoteFileEntry) -> Unit,
+    onDownloadRemoteEntries: (List<RemoteFileEntry>) -> Unit,
     onDismissPreview: () -> Unit,
     onDismissTransferState: () -> Unit,
     onBack: () -> Unit,
@@ -235,11 +323,31 @@ fun FileManagerActionScreen(
     val currentList = if (isRemoteTab) remoteFileList else localFileList
     val activePreview = if (isRemoteTab) remotePreview else localPreview
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showCreateNoteDialog by remember { mutableStateOf(false) }
-    var folderNameDraft by remember { mutableStateOf("") }
-    var noteTitleDraft by remember { mutableStateOf("") }
-    var noteBodyDraft by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(FileCategoryFilter.ALL) }
+    var sortOrder by rememberSaveable { mutableStateOf(FileSortOrder.NAME) }
+    var showHiddenFiles by rememberSaveable { mutableStateOf(false) }
+
+    var multiSelectMode by remember { mutableStateOf(false) }
+    val selectedPaths = remember { mutableStateListOf<String>() }
+    var clipboard by remember { mutableStateOf<FileClipboardState?>(null) }
+
+    var renameTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var propertiesTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
+    var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
+
+    // Drag-and-drop state for sharing/sending/downloading files smoothly via gesture
+    var draggingEntries by remember { mutableStateOf<List<RemoteFileEntry>>(emptyList()) }
+    var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var sendDropBounds by remember { mutableStateOf<Rect?>(null) }
+    var systemShareDropBounds by remember { mutableStateOf<Rect?>(null) }
+    var downloadDropBounds by remember { mutableStateOf<Rect?>(null) }
+    var externalOsDragHovered by remember { mutableStateOf(false) }
+
+    val hasAllFilesAccess = remember(localFileList.isInternalStorage) {
+        com.example.host.DeviceManagementHelper.hasAllFilesAccess(context)
+    }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -254,20 +362,70 @@ fun FileManagerActionScreen(
     }
 
     val pickAndSendLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        uris.forEach { uri ->
             onUploadPickedUri(uri, remoteFileList.relativePath)
         }
     }
 
-    LaunchedEffect(isRemoteConnected, activeFileTab) {
-        onRefreshLocal(localFileList.relativePath)
+    LaunchedEffect(isRemoteConnected, activeFileTab, showHiddenFiles) {
+        selectedPaths.clear()
+        multiSelectMode = false
+        onRefreshLocal(localFileList.relativePath, showHiddenFiles)
         if (isRemoteConnected) {
             onRefreshRemote(remoteFileList.relativePath)
         }
     }
 
+    val filteredEntries = remember(currentList.entries, searchQuery, selectedCategory, sortOrder) {
+        val q = searchQuery.trim().lowercase()
+        val matching = currentList.entries.filter { entry ->
+            (q.isEmpty() || entry.name.lowercase().contains(q)) &&
+                matchesCategory(entry, selectedCategory)
+        }
+        val dirs = matching.filter { it.isDirectory }
+        val files = matching.filterNot { it.isDirectory }
+        val sortedDirs = when (sortOrder) {
+            FileSortOrder.DATE -> dirs.sortedByDescending { it.lastModifiedMs }
+            else -> dirs.sortedBy { it.name.lowercase() }
+        }
+        val sortedFiles = when (sortOrder) {
+            FileSortOrder.NAME -> files.sortedBy { it.name.lowercase() }
+            FileSortOrder.SIZE -> files.sortedByDescending { it.sizeBytes }
+            FileSortOrder.DATE -> files.sortedByDescending { it.lastModifiedMs }
+            FileSortOrder.TYPE -> files.sortedBy { it.name.substringAfterLast('.', "").lowercase() }
+        }
+        sortedDirs + sortedFiles
+    }
+
+    fun finishDragDrop() {
+        val dragged = draggingEntries
+        val pos = dragFingerRoot
+        draggingEntries = emptyList()
+        if (dragged.isEmpty()) return
+
+        if (isRemoteTab) {
+            if (downloadDropBounds?.contains(pos) == true && isRemoteConnected) {
+                onDownloadRemoteEntries(dragged)
+            }
+        } else {
+            when {
+                sendDropBounds?.contains(pos) == true && isRemoteConnected -> {
+                    onUploadLocalEntries(dragged, remoteFileList.relativePath)
+                }
+                systemShareDropBounds?.contains(pos) == true -> {
+                    com.example.host.DeviceManagementHelper.shareLocalEntries(
+                        context,
+                        dragged,
+                        localStorageTreeUri,
+                    )
+                }
+            }
+        }
+    }
+
+    // Preview Dialog
     if (activePreview != null) {
         val decodedBitmap = remember(activePreview.imageBase64) {
             activePreview.imageBase64?.let { b64 ->
@@ -287,7 +445,7 @@ fun FileManagerActionScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "${activePreview.sizeBytes} bytes · /${activePreview.relativePath}",
+                        text = "${formatFileBytes(activePreview.sizeBytes)} · /${activePreview.relativePath}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = RemoteCyanGlow,
@@ -314,22 +472,58 @@ fun FileManagerActionScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDismissPreview) {
-                    Text("Close", color = RemoteCyanGlow)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!isRemoteTab && activePreview.error == null) {
+                        val previewEntry = RemoteFileEntry(
+                            name = activePreview.fileName,
+                            relativePath = activePreview.relativePath,
+                            isDirectory = false,
+                            sizeBytes = activePreview.sizeBytes,
+                            lastModifiedMs = System.currentTimeMillis(),
+                            mimeType = activePreview.mimeType,
+                        )
+                        TextButton(
+                            onClick = {
+                                com.example.host.DeviceManagementHelper.openLocalEntryWithSystem(
+                                    context,
+                                    previewEntry,
+                                    localStorageTreeUri,
+                                )
+                            },
+                        ) {
+                            Text("Open With", color = RemoteCyanGlow)
+                        }
+                        TextButton(
+                            onClick = {
+                                com.example.host.DeviceManagementHelper.shareLocalEntries(
+                                    context,
+                                    listOf(previewEntry),
+                                    localStorageTreeUri,
+                                )
+                            },
+                        ) {
+                            Text("Share", color = RemoteOnlineGreen)
+                        }
+                    }
+                    TextButton(onClick = onDismissPreview) {
+                        Text("Close", color = RemoteTextPrimary)
+                    }
                 }
             },
             dismissButton = {
                 if (isRemoteTab && isRemoteConnected && activePreview.error == null) {
                     TextButton(
                         onClick = {
-                            onDownloadRemoteEntry(
-                                RemoteFileEntry(
-                                    name = activePreview.fileName,
-                                    relativePath = activePreview.relativePath,
-                                    isDirectory = false,
-                                    sizeBytes = activePreview.sizeBytes,
-                                    lastModifiedMs = System.currentTimeMillis(),
-                                    mimeType = activePreview.mimeType,
+                            onDownloadRemoteEntries(
+                                listOf(
+                                    RemoteFileEntry(
+                                        name = activePreview.fileName,
+                                        relativePath = activePreview.relativePath,
+                                        isDirectory = false,
+                                        sizeBytes = activePreview.sizeBytes,
+                                        lastModifiedMs = System.currentTimeMillis(),
+                                        mimeType = activePreview.mimeType,
+                                    ),
                                 ),
                             )
                             onDismissPreview()
@@ -344,497 +538,1208 @@ fun FileManagerActionScreen(
         )
     }
 
-    if (showCreateFolderDialog) {
+    // Rename Dialog
+    if (renameTarget != null) {
+        val entryToRename = renameTarget!!
         AlertDialog(
-            onDismissRequest = { showCreateFolderDialog = false },
+            onDismissRequest = { renameTarget = null },
             containerColor = Color(0xFF0C1830),
-            title = { Text("New Folder", color = RemoteTextPrimary) },
+            title = { Text("Rename", color = RemoteTextPrimary, modifier = Modifier.testTag("rename_file_dialog")) },
             text = {
                 OutlinedTextField(
-                    value = folderNameDraft,
-                    onValueChange = { folderNameDraft = it },
-                    label = { Text("Folder name") },
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("New name") },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("rename_file_input"),
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateFolder(isRemoteTab, currentList.relativePath, folderNameDraft)
-                        folderNameDraft = ""
-                        showCreateFolderDialog = false
+                        onRenameEntry(isRemoteTab, entryToRename.relativePath, renameDraft)
+                        renameTarget = null
                     },
-                    enabled = folderNameDraft.isNotBlank(),
+                    enabled = renameDraft.isNotBlank() && renameDraft.trim() != entryToRename.name,
+                    modifier = Modifier.testTag("confirm_rename_button"),
                 ) {
-                    Text("Create")
+                    Text("Rename")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
             },
         )
     }
 
-    if (showCreateNoteDialog) {
+    // Properties Dialog
+    if (propertiesTarget != null) {
+        val prop = propertiesTarget!!
         AlertDialog(
-            onDismissRequest = { showCreateNoteDialog = false },
+            onDismissRequest = { propertiesTarget = null },
             containerColor = Color(0xFF0C1830),
-            title = { Text("New Text Note", color = RemoteTextPrimary) },
+            title = { Text("Properties", color = RemoteTextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = noteTitleDraft,
-                        onValueChange = { noteTitleDraft = it },
-                        label = { Text("File name (e.g. notes.txt)") },
-                        singleLine = true,
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Name: ${prop.name}", color = RemoteTextPrimary, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Path: /${prop.relativePath}",
+                        color = RemoteCyanGlow,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
                     )
-                    OutlinedTextField(
-                        value = noteBodyDraft,
-                        onValueChange = { noteBodyDraft = it },
-                        label = { Text("Text content") },
-                        minLines = 3,
+                    Text(
+                        "Type: ${if (prop.isDirectory) "Folder" else (prop.mimeType ?: "File")}",
+                        color = RemoteTextMuted,
+                        style = MaterialTheme.typography.bodySmall,
                     )
+                    if (!prop.isDirectory) {
+                        Text(
+                            "Size: ${formatFileBytes(prop.sizeBytes)} (${prop.sizeBytes} bytes)",
+                            color = RemoteTextMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (prop.lastModifiedMs > 0L) {
+                        Text(
+                            "Modified: ${formatFileTimestamp(prop.lastModifiedMs)}",
+                            color = RemoteTextMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { propertiesTarget = null }) {
+                    Text("Close", color = RemoteCyanGlow)
+                }
+            },
+        )
+    }
+
+    // Delete Confirmation Dialog
+    if (deleteConfirmPaths != null) {
+        val pathsToDelete = deleteConfirmPaths!!
+        AlertDialog(
+            onDismissRequest = { deleteConfirmPaths = null },
+            containerColor = Color(0xFF0C1830),
+            title = { Text("Delete ${pathsToDelete.size} item(s)?", color = RemoteTextPrimary) },
+            text = {
+                Text(
+                    "This permanently removes ${pathsToDelete.joinToString(", ") { it.substringAfterLast('/') }} from storage.",
+                    color = RemoteTextMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateNote(isRemoteTab, currentList.relativePath, noteTitleDraft, noteBodyDraft)
-                        noteTitleDraft = ""
-                        noteBodyDraft = ""
-                        showCreateNoteDialog = false
+                        onDeleteEntries(isRemoteTab, pathsToDelete)
+                        selectedPaths.removeAll(pathsToDelete.toSet())
+                        if (selectedPaths.isEmpty()) multiSelectMode = false
+                        deleteConfirmPaths = null
                     },
-                    enabled = noteTitleDraft.isNotBlank(),
                 ) {
-                    Text("Save File")
+                    Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateNoteDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { deleteConfirmPaths = null }) { Text("Cancel") }
             },
         )
     }
 
-    ActionSubScreenScaffold(
-        title = "File Manager",
-        subtitle = if (isRemoteTab) {
-            if (isRemoteConnected) "Connected Device: $targetName" else "Connect a device to browse & transfer"
-        } else {
-            "This Device: $localDeviceName"
-        },
-        titleTestTag = "file_manager_title",
-        onBack = onBack,
-        trailingAction = {
-            IconButton(
-                onClick = {
-                    if (isRemoteTab) onRefreshRemote(remoteFileList.relativePath)
-                    else onRefreshLocal(localFileList.relativePath)
-                },
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Refresh files", tint = RemoteCyanGlow)
-            }
-        },
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    Box(modifier = Modifier.fillMaxSize()) {
+        ActionSubScreenScaffold(
+            title = "Device File Manager",
+            subtitle = if (isRemoteTab) {
+                if (isRemoteConnected) "Connected Device: $targetName" else "Connect a device to browse & transfer"
+            } else {
+                "$localDeviceName · ${currentList.rootLabel}"
+            },
+            titleTestTag = "file_manager_title",
+            onBack = onBack,
+            trailingAction = {
+                Row {
+                    IconButton(
+                        onClick = {
+                            multiSelectMode = !multiSelectMode
+                            if (!multiSelectMode) selectedPaths.clear()
+                        },
+                        modifier = Modifier.testTag("multi_select_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SelectAll,
+                            contentDescription = "Toggle multi-select",
+                            tint = if (multiSelectMode) RemoteOnlineGreen else RemoteCyanGlow,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (isRemoteTab) onRefreshRemote(remoteFileList.relativePath)
+                            else onRefreshLocal(localFileList.relativePath, showHiddenFiles)
+                        },
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh files", tint = RemoteCyanGlow)
+                    }
+                }
+            },
         ) {
-            // Segmented Connected Device vs This Device Switcher
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Surface(
-                        onClick = { activeFileTab = 0 },
-                        shape = CircleShape,
-                        color = if (isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
-                        border = BorderStroke(1.dp, if (isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("file_tab_connected_device"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Devices,
-                                contentDescription = null,
-                                tint = if (isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Connected Device",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+                    .imePadding(),
+            ) {
+                // Drag-and-Drop Share Dock (always accepts OS drag-and-drop AND highlights during in-app long-press drag!)
+                val osDropCallback = remember(isRemoteConnected, remoteFileList.relativePath) {
+                    object : DragAndDropTarget {
+                        override fun onEntered(event: DragAndDropEvent) {
+                            externalOsDragHovered = true
                         }
-                    }
 
-                    Surface(
-                        onClick = { activeFileTab = 1 },
-                        shape = CircleShape,
-                        color = if (!isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
-                        border = BorderStroke(1.dp, if (!isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("file_tab_this_device"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PhoneAndroid,
-                                contentDescription = null,
-                                tint = if (!isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "This Device",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (!isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        override fun onExited(event: DragAndDropEvent) {
+                            externalOsDragHovered = false
+                        }
+
+                        override fun onDrop(event: DragAndDropEvent): Boolean {
+                            externalOsDragHovered = false
+                            val clipData: ClipData = event.toAndroidDragEvent().clipData ?: return false
+                            var handled = false
+                            for (i in 0 until clipData.itemCount) {
+                                val uri = clipData.getItemAt(i).uri
+                                if (uri != null && isRemoteConnected) {
+                                    onUploadPickedUri(uri, remoteFileList.relativePath)
+                                    handled = true
+                                }
+                            }
+                            return handled
                         }
                     }
                 }
-            }
 
-            // Live File Transfer Progress Banner
-            if (fileTransferState != null) {
-                item {
-                    val statusColors = LocalStatusColors.current
-                    val progressFraction = if (fileTransferState.totalBytes > 0L) {
-                        (fileTransferState.bytesTransferred.toFloat() / fileTransferState.totalBytes.toFloat()).coerceIn(0f, 1f)
-                    } else if (fileTransferState.isComplete) {
-                        1f
-                    } else {
-                        0f
-                    }
-                    GlassNavyCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = when {
-                                        fileTransferState.errorMessage != null -> "Transfer Failed: ${fileTransferState.fileName}"
-                                        fileTransferState.isComplete -> "${if (fileTransferState.direction == FileTransferDirection.UPLOAD) "Sent" else "Downloaded"}: ${fileTransferState.fileName}"
-                                        fileTransferState.direction == FileTransferDirection.UPLOAD -> "Sending ${fileTransferState.fileName}…"
-                                        else -> "Downloading ${fileTransferState.fileName}…"
-                                    },
-                                    color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteTextPrimary,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = onDismissTransferState) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Dismiss transfer status", tint = RemoteTextMuted)
-                                }
-                            }
-                            if (!fileTransferState.isComplete) {
-                                if (fileTransferState.totalBytes > 0L) {
-                                    LinearProgressIndicator(
-                                        progress = { progressFraction },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = RemoteCyanGlow,
-                                    )
-                                } else {
-                                    LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = RemoteCyanGlow,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = fileTransferState.errorMessage
-                                    ?: fileTransferState.savedLocation?.let { "Saved to $it (${fileTransferState.bytesTransferred} bytes)" }
-                                    ?: "${fileTransferState.bytesTransferred} / ${fileTransferState.totalBytes.coerceAtLeast(fileTransferState.bytesTransferred)} bytes",
-                                color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteCyanGlow,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Storage Path, Internal Storage SAF Picker & Quick Actions Card
-            item {
-                GlassNavyCard {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedVisibility(visible = draggingEntries.isNotEmpty() || externalOsDragHovered || isRemoteConnected) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .dragAndDropTarget(
+                                shouldStartDragAndDrop = { true },
+                                target = osDropCallback,
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = currentList.rootLabel,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = RemoteTextPrimary,
-                                )
-                                Text(
-                                    text = "/${currentList.relativePath}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = RemoteCyanGlow,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            StatusBadge(
-                                text = if (currentList.isInternalStorage) "Internal Storage" else "Shared Space",
-                                textColor = RemoteOnlineGreen,
-                                containerColor = RemoteOnlineGreenContainer,
-                            )
-                        }
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!isRemoteTab) {
-                                OutlinedButton(
-                                    onClick = { folderPickerLauncher.launch(null) },
-                                    border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.7f)),
-                                    modifier = Modifier.testTag("choose_internal_storage_button"),
-                                ) {
-                                    Icon(Icons.Filled.FolderOpen, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Choose Folder", color = RemoteTextPrimary)
-                                }
-                                if (localStorageTreeUri != null) {
-                                    OutlinedButton(
-                                        onClick = { onSetLocalStorageTreeUri(null) },
-                                        border = BorderStroke(1.dp, RemoteGlassStroke),
-                                    ) {
-                                        Text("Use Shared", color = RemoteTextMuted)
-                                    }
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = { pickAndSendLauncher.launch(arrayOf("*/*")) },
-                                enabled = isRemoteConnected,
+                        if (isRemoteTab) {
+                            val hovered = draggingEntries.isNotEmpty() && downloadDropBounds?.contains(dragFingerRoot) == true
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (hovered) RemoteOnlineGreen.copy(alpha = 0.28f) else RemoteNavyCard,
                                 border = BorderStroke(
-                                    1.dp,
-                                    if (isRemoteConnected) RemoteOnlineGreen.copy(alpha = 0.7f) else RemoteGlassStroke,
+                                    width = if (hovered) 2.dp else 1.dp,
+                                    color = if (hovered) RemoteOnlineGreen else RemoteGlassStroke,
                                 ),
-                                modifier = Modifier.testTag("pick_and_send_file_button"),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { downloadDropBounds = it.boundsInRoot() }
+                                    .testTag("drop_zone_download_local"),
                             ) {
-                                Icon(
-                                    Icons.Filled.Upload,
-                                    null,
-                                    tint = if (isRemoteConnected) RemoteOnlineGreen else RemoteTextMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Send File", color = if (isRemoteConnected) RemoteTextPrimary else RemoteTextMuted)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.Filled.Download, null, tint = RemoteOnlineGreen, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (draggingEntries.isNotEmpty()) {
+                                            "Drop here to Save ${draggingEntries.size} file(s) to This Device"
+                                        } else {
+                                            "Long-press & drag any file here to Download"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RemoteTextPrimary,
+                                    )
+                                }
                             }
+                        } else {
+                            val sendHovered = draggingEntries.isNotEmpty() && sendDropBounds?.contains(dragFingerRoot) == true
+                            val shareHovered = draggingEntries.isNotEmpty() && systemShareDropBounds?.contains(dragFingerRoot) == true
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sendHovered || externalOsDragHovered) {
+                                    RemoteCyanGlow.copy(alpha = 0.26f)
+                                } else {
+                                    RemoteNavyCard
+                                },
+                                border = BorderStroke(
+                                    width = if (sendHovered || externalOsDragHovered) 2.dp else 1.dp,
+                                    color = if (sendHovered || externalOsDragHovered) RemoteCyanGlow else RemoteGlassStroke,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onGloballyPositioned { sendDropBounds = it.boundsInRoot() }
+                                    .testTag("drop_zone_send_remote"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isRemoteConnected) "Drop to Send to $targetName" else "Connect to Drop-Send",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RemoteTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (shareHovered) RemotePurpleAccent.copy(alpha = 0.28f) else RemoteNavyCard,
+                                border = BorderStroke(
+                                    width = if (shareHovered) 2.dp else 1.dp,
+                                    color = if (shareHovered) RemotePurpleAccent else RemoteGlassStroke,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onGloballyPositioned { systemShareDropBounds = it.boundsInRoot() }
+                                    .testTag("drop_zone_share_system"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.Filled.Share, null, tint = RemotePurpleAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Drop to Share via Apps",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RemoteTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-                            if (currentList.relativePath.isNotEmpty()) {
-                                val parent = currentList.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
+                // Multi-select Batch Action Bar
+                AnimatedVisibility(visible = multiSelectMode && selectedPaths.isNotEmpty()) {
+                    Surface(
+                        color = Color(0xFF0E223D),
+                        border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("batch_file_actions_bar"),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${selectedPaths.size} selected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RemoteCyanGlow,
+                                modifier = Modifier.align(Alignment.CenterVertically).padding(end = 6.dp),
+                            )
+                            val selectedEntries = currentList.entries.filter { it.relativePath in selectedPaths }
+                            if (isRemoteTab) {
+                                OutlinedButton(
+                                    onClick = { onDownloadRemoteEntries(selectedEntries) },
+                                    enabled = isRemoteConnected && selectedEntries.any { !it.isDirectory },
+                                ) {
+                                    Text("Download", color = RemoteOnlineGreen)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onUploadLocalEntries(selectedEntries, remoteFileList.relativePath) },
+                                    enabled = isRemoteConnected && selectedEntries.any { !it.isDirectory },
+                                ) {
+                                    Text("Send", color = RemoteCyanGlow)
+                                }
                                 OutlinedButton(
                                     onClick = {
-                                        if (isRemoteTab) onRefreshRemote(parent) else onRefreshLocal(parent)
+                                        com.example.host.DeviceManagementHelper.shareLocalEntries(
+                                            context,
+                                            selectedEntries,
+                                            localStorageTreeUri,
+                                        )
                                     },
-                                    border = BorderStroke(1.dp, RemoteGlassStroke),
+                                    enabled = selectedEntries.any { !it.isDirectory },
                                 ) {
-                                    Text("Up", color = RemoteTextPrimary)
+                                    Text("Share", color = RemotePurpleAccent)
                                 }
                             }
-
                             OutlinedButton(
-                                onClick = { showCreateFolderDialog = true },
-                                enabled = !isRemoteTab || isRemoteConnected,
-                                border = BorderStroke(1.dp, RemoteGlassStroke),
-                                modifier = Modifier.testTag("new_folder_button"),
-                            ) {
-                                Icon(Icons.Filled.CreateNewFolder, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Folder", color = RemoteTextPrimary)
-                            }
-
-                            OutlinedButton(
-                                onClick = { showCreateNoteDialog = true },
-                                enabled = !isRemoteTab || isRemoteConnected,
-                                border = BorderStroke(1.dp, RemoteGlassStroke),
-                                modifier = Modifier.testTag("new_note_button"),
-                            ) {
-                                Icon(Icons.Filled.NoteAdd, null, tint = RemotePurpleAccent, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Note", color = RemoteTextPrimary)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (currentList.error != null) {
-                item {
-                    Text(
-                        text = currentList.error,
-                        color = LocalStatusColors.current.warning,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-
-            if (isRemoteTab && !isRemoteConnected) {
-                item {
-                    GlassNavyCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(Icons.Filled.Devices, null, tint = RemoteCyanGlow, modifier = Modifier.size(36.dp))
-                            Text(
-                                text = "No Connected Device Yet",
-                                color = RemoteTextPrimary,
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                text = "Connect to another device on the same Wi-Fi or hotspot to view its storage, download files, or send files over encrypted LAN.",
-                                color = RemoteTextMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            OutlinedButton(
-                                onClick = { activeFileTab = 1 },
-                                border = BorderStroke(1.dp, RemoteCyanGlow),
-                            ) {
-                                Text("Browse This Device Instead", color = RemoteCyanGlow)
-                            }
-                        }
-                    }
-                }
-            } else if (currentList.entries.isEmpty()) {
-                item {
-                    GlassNavyCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Filled.Folder, null, tint = RemoteCyanGlow, modifier = Modifier.size(36.dp))
-                            Text("Folder Is Empty", color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = if (isRemoteTab) {
-                                    "Create a folder or tap Send File to transfer files into $targetName."
-                                } else {
-                                    "Tap Choose Folder to open Internal Storage (Downloads, Documents, Pictures) or create shared files here."
+                                onClick = {
+                                    clipboard = FileClipboardState(isRemoteTab, selectedPaths.toList(), isMove = false)
+                                    multiSelectMode = false
+                                    selectedPaths.clear()
                                 },
-                                color = RemoteTextMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            ) {
+                                Text("Copy", color = RemoteTextPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard = FileClipboardState(isRemoteTab, selectedPaths.toList(), isMove = true)
+                                    multiSelectMode = false
+                                    selectedPaths.clear()
+                                },
+                            ) {
+                                Text("Move", color = RemoteTextPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = { deleteConfirmPaths = selectedPaths.toList() },
+                            ) {
+                                Text("Delete", color = LocalStatusColors.current.danger)
+                            }
                         }
                     }
                 }
-            } else {
-                items(currentList.entries, key = { "${activeFileTab}_${it.relativePath}" }) { entry ->
-                    val isImg = entry.mimeType?.startsWith("image/") == true ||
-                        entry.name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif")
-                    GlassNavyCard(cornerRadius = 14.dp) {
+
+                // Clipboard Paste Bar
+                val activeClip = clipboard
+                if (activeClip != null && activeClip.isRemoteTab == isRemoteTab) {
+                    Surface(
+                        color = Color(0xFF102A3A),
+                        border = BorderStroke(1.dp, RemoteOnlineGreen.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenEntry(isRemoteTab, entry) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = when {
-                                    entry.isDirectory -> Icons.Filled.Folder
-                                    isImg -> Icons.Filled.Image
-                                    else -> Icons.Filled.Description
-                                },
-                                contentDescription = null,
-                                tint = when {
-                                    entry.isDirectory -> RemoteCyanGlow
-                                    isImg -> RemotePurpleAccent
-                                    else -> RemoteElectricBlue
-                                },
+                            Icon(Icons.Filled.ContentPaste, null, tint = RemoteOnlineGreen, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "${activeClip.paths.size} item(s) ready to ${if (activeClip.isMove) "Move" else "Copy"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RemoteTextPrimary,
+                                modifier = Modifier.weight(1f),
                             )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Button(
+                                onClick = {
+                                    onCopyOrMoveEntries(isRemoteTab, activeClip.paths, currentList.relativePath, activeClip.isMove)
+                                    clipboard = null
+                                },
+                                modifier = Modifier.testTag("paste_files_button"),
+                            ) {
+                                Text(if (activeClip.isMove) "Move Here" else "Paste Here")
+                            }
+                            TextButton(onClick = { clipboard = null }) {
+                                Text("Cancel", color = RemoteTextMuted)
+                            }
+                        }
+                    }
+                }
+
+                // Pinned Header Controls: Switcher, Transfer Banner, Storage/Breadcrumbs, Search & Filter
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Segmented Connected Device vs This Device Switcher
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            onClick = { activeFileTab = 0 },
+                            shape = CircleShape,
+                            color = if (isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
+                            border = BorderStroke(1.dp, if (isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("file_tab_connected_device"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Devices,
+                                    contentDescription = null,
+                                    tint = if (isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = entry.name,
-                                    color = RemoteTextPrimary,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = "Connected Device",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { activeFileTab = 1 },
+                            shape = CircleShape,
+                            color = if (!isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
+                            border = BorderStroke(1.dp, if (!isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("file_tab_this_device"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = if (!isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (entry.isDirectory) "Folder" else "${entry.sizeBytes} bytes",
-                                    color = RemoteTextMuted,
+                                    text = "This Device",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (!isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Live File Transfer Progress Banner
+                    if (fileTransferState != null) {
+                        val statusColors = LocalStatusColors.current
+                        val progressFraction = if (fileTransferState.totalBytes > 0L) {
+                            (fileTransferState.bytesTransferred.toFloat() / fileTransferState.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else if (fileTransferState.isComplete) {
+                            1f
+                        } else {
+                            0f
+                        }
+                        GlassNavyCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            fileTransferState.errorMessage != null -> "Transfer Failed: ${fileTransferState.fileName}"
+                                            fileTransferState.isComplete -> "${if (fileTransferState.direction == FileTransferDirection.UPLOAD) "Sent" else "Downloaded"}: ${fileTransferState.fileName}"
+                                            fileTransferState.direction == FileTransferDirection.UPLOAD -> "Sending ${fileTransferState.fileName}…"
+                                            else -> "Downloading ${fileTransferState.fileName}…"
+                                        },
+                                        color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteTextPrimary,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = onDismissTransferState, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Dismiss transfer status", tint = RemoteTextMuted)
+                                    }
+                                }
+                                if (!fileTransferState.isComplete) {
+                                    if (fileTransferState.totalBytes > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { progressFraction },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = RemoteCyanGlow,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = RemoteCyanGlow,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = fileTransferState.errorMessage
+                                        ?: fileTransferState.savedLocation?.let { "Saved to $it (${formatFileBytes(fileTransferState.bytesTransferred)})" }
+                                        ?: "${formatFileBytes(fileTransferState.bytesTransferred)} / ${formatFileBytes(fileTransferState.totalBytes.coerceAtLeast(fileTransferState.bytesTransferred))}",
+                                    color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteCyanGlow,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                 )
                             }
-                            if (!entry.isDirectory) {
-                                if (isRemoteTab) {
-                                    IconButton(
-                                        onClick = { onDownloadRemoteEntry(entry) },
-                                        modifier = Modifier.testTag("download_file_${entry.name}"),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Download,
-                                            contentDescription = "Download ${entry.name}",
-                                            tint = RemoteOnlineGreen,
+                        }
+                    }
+
+                    // Storage Overview, Breadcrumbs & Quick Tools (NO Create Folder / Note buttons)
+                    GlassNavyCard {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = currentList.rootLabel,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = RemoteTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (currentList.totalBytes > 0L) {
+                                        val used = (currentList.totalBytes - currentList.freeBytes).coerceAtLeast(0L)
+                                        Text(
+                                            text = "${formatFileBytes(currentList.freeBytes)} free of ${formatFileBytes(currentList.totalBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = RemoteTextMuted,
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        LinearProgressIndicator(
+                                            progress = { (used.toFloat() / currentList.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                            color = RemoteCyanGlow,
+                                            trackColor = Color(0x331E293B),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape),
                                         )
                                     }
-                                } else {
-                                    IconButton(
-                                        onClick = { onUploadLocalEntry(entry, remoteFileList.relativePath) },
-                                        enabled = isRemoteConnected,
-                                        modifier = Modifier.testTag("send_file_${entry.name}"),
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Send ${entry.name} to connected device",
-                                            tint = if (isRemoteConnected) RemoteCyanGlow else RemoteTextMuted,
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                StatusBadge(
+                                    text = if (currentList.isInternalStorage) "All Files Access" else "Shared Space",
+                                    textColor = RemoteOnlineGreen,
+                                    containerColor = RemoteOnlineGreenContainer,
+                                )
+                            }
+
+                            // Interactive Breadcrumb Path Bar
+                            val segments = remember(currentList.relativePath) {
+                                currentList.relativePath.split('/').filter { it.isNotBlank() }
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = segments.isEmpty(),
+                                        onClick = {
+                                            if (isRemoteTab) onRefreshRemote("") else onRefreshLocal("", showHiddenFiles)
+                                        },
+                                        label = { Text("Root") },
+                                    )
+                                }
+                                items(segments.size) { index ->
+                                    val seg = segments[index]
+                                    val segPath = segments.take(index + 1).joinToString("/")
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("›", color = RemoteTextMuted, modifier = Modifier.padding(horizontal = 2.dp))
+                                        FilterChip(
+                                            selected = index == segments.lastIndex,
+                                            onClick = {
+                                                if (isRemoteTab) onRefreshRemote(segPath)
+                                                else onRefreshLocal(segPath, showHiddenFiles)
+                                            },
+                                            label = { Text(seg, maxLines = 1) },
                                         )
                                     }
                                 }
                             }
-                            IconButton(onClick = { onDeleteEntry(isRemoteTab, entry.relativePath) }) {
-                                Icon(
-                                    Icons.Filled.DeleteOutline,
-                                    contentDescription = "Delete ${entry.name}",
-                                    tint = RemoteTextMuted,
+
+                            // Quick Device Folder Shortcuts when full storage is active
+                            if (currentList.isInternalStorage && localStorageTreeUri == null) {
+                                val shortcuts = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies")
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(shortcuts) { folder ->
+                                        FilterChip(
+                                            selected = currentList.relativePath == folder ||
+                                                currentList.relativePath.startsWith("$folder/"),
+                                            onClick = {
+                                                if (isRemoteTab) onRefreshRemote(folder)
+                                                else onRefreshLocal(folder, showHiddenFiles)
+                                            },
+                                            label = { Text(folder) },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Folder, null, modifier = Modifier.size(14.dp))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Action Row: Choose Folder / Send File / Up / Grant All Files Access
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (!isRemoteTab) {
+                                    OutlinedButton(
+                                        onClick = { folderPickerLauncher.launch(null) },
+                                        border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.7f)),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("choose_internal_storage_button"),
+                                    ) {
+                                        Icon(Icons.Filled.FolderOpen, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Mount Folder", color = RemoteTextPrimary)
+                                    }
+                                    if (localStorageTreeUri != null) {
+                                        OutlinedButton(
+                                            onClick = { onSetLocalStorageTreeUri(null) },
+                                            border = BorderStroke(1.dp, RemoteGlassStroke),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        ) {
+                                            Text("Device Storage", color = RemoteCyanGlow)
+                                        }
+                                    }
+                                    if (!hasAllFilesAccess) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                com.example.ui.components.launchAllFilesAccessRequest(context)
+                                            },
+                                            border = BorderStroke(1.dp, LocalStatusColors.current.warning),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("grant_all_files_button"),
+                                        ) {
+                                            Text("Allow All Files", color = LocalStatusColors.current.warning)
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { pickAndSendLauncher.launch(arrayOf("*/*")) },
+                                    enabled = isRemoteConnected,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isRemoteConnected) RemoteOnlineGreen.copy(alpha = 0.7f) else RemoteGlassStroke,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("pick_and_send_file_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Upload,
+                                        null,
+                                        tint = if (isRemoteConnected) RemoteOnlineGreen else RemoteTextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pick & Send", color = if (isRemoteConnected) RemoteTextPrimary else RemoteTextMuted)
+                                }
+
+                                if (currentList.relativePath.isNotEmpty()) {
+                                    val parent = currentList.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isRemoteTab) onRefreshRemote(parent)
+                                            else onRefreshLocal(parent, showHiddenFiles)
+                                        },
+                                        border = BorderStroke(1.dp, RemoteGlassStroke),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text("Up", color = RemoteTextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Search, Category Filter, Sort & Hidden Toggle Bar
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search files and folders…") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("file_search_input"),
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val values = FileSortOrder.entries
+                                    sortOrder = values[(values.indexOf(sortOrder) + 1) % values.size]
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.Sort, null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Sort: ${sortOrder.label}") },
+                                modifier = Modifier.testTag("file_sort_chip"),
+                            )
+                        }
+                        if (!isRemoteTab) {
+                            item {
+                                FilterChip(
+                                    selected = showHiddenFiles,
+                                    onClick = { showHiddenFiles = !showHiddenFiles },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Visibility, null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("Hidden") },
+                                    modifier = Modifier.testTag("show_hidden_files_chip"),
+                                )
+                            }
+                        }
+                        items(FileCategoryFilter.entries) { category ->
+                            FilterChip(
+                                selected = selectedCategory == category,
+                                onClick = { selectedCategory = category },
+                                label = { Text(category.label) },
+                            )
+                        }
+                    }
+
+                    if (currentList.error != null) {
+                        Text(
+                            text = currentList.error,
+                            color = LocalStatusColors.current.warning,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
+                // Dynamic File List Body (centered static empty state when empty/disconnected, smooth scroll otherwise)
+                if (isRemoteTab && !isRemoteConnected) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GlassNavyCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Filled.Devices, null, tint = RemoteCyanGlow, modifier = Modifier.size(34.dp))
+                                Text(
+                                    text = "No Connected Device Yet",
+                                    color = RemoteTextPrimary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = "Connect to another device on Wi-Fi or hotspot to browse its storage, download files, or long-press & drag files to share.",
+                                    color = RemoteTextMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                OutlinedButton(
+                                    onClick = { activeFileTab = 1 },
+                                    border = BorderStroke(1.dp, RemoteCyanGlow),
+                                ) {
+                                    Text("Browse This Device Instead", color = RemoteCyanGlow)
+                                }
+                            }
+                        }
+                    }
+                } else if (filteredEntries.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GlassNavyCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Filled.Folder, null, tint = RemoteCyanGlow, modifier = Modifier.size(34.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) {
+                                        "No Matching Files"
+                                    } else {
+                                        "Folder Is Empty"
+                                    },
+                                    color = RemoteTextPrimary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = if (isRemoteTab) {
+                                        "Navigate to another folder or drag files into the Send dock above."
+                                    } else {
+                                        "Navigate to Downloads, DCIM, or Documents to browse your device files."
+                                    },
+                                    color = RemoteTextMuted,
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
                     }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(filteredEntries, key = { "${activeFileTab}_${it.relativePath}" }) { entry ->
+                            val ext = entry.name.substringAfterLast('.', "").lowercase()
+                            val mime = entry.mimeType.orEmpty().lowercase()
+                            val isImg = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic")
+                            val isVid = mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm")
+                            val isAud = mime.startsWith("audio/") || ext in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
+                            val isApk = ext == "apk"
+                            val isPdf = ext == "pdf"
+                            val isZip = ext in setOf("zip", "rar", "7z", "tar", "gz")
+                            val isSelected = entry.relativePath in selectedPaths
+
+                            var showRowMenu by remember { mutableStateOf(false) }
+                            var rowRootPos by remember { mutableStateOf(Offset.Zero) }
+
+                            val dragItemsForEntry = remember(entry, selectedPaths.toList(), currentList.entries) {
+                                if (isSelected && selectedPaths.size > 1) {
+                                    currentList.entries.filter { it.relativePath in selectedPaths && !it.isDirectory }
+                                        .ifEmpty { listOf(entry) }
+                                } else {
+                                    listOf(entry)
+                                }
+                            }
+
+                            GlassNavyCard(
+                                cornerRadius = 14.dp,
+                                borderBrush = if (isSelected) {
+                                    Brush.linearGradient(listOf(RemoteCyanGlow, RemoteOnlineGreen))
+                                } else {
+                                    Brush.linearGradient(listOf(RemoteGlassStroke, RemoteGlassStroke))
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onGloballyPositioned { rowRootPos = it.positionInRoot() }
+                                        .pointerInput(entry.relativePath, entry.isDirectory, isRemoteTab) {
+                                            if (!entry.isDirectory) {
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { offset ->
+                                                        draggingEntries = dragItemsForEntry
+                                                        dragFingerRoot = rowRootPos + offset
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragFingerRoot += dragAmount
+                                                    },
+                                                    onDragEnd = { finishDragDrop() },
+                                                    onDragCancel = { draggingEntries = emptyList() },
+                                                )
+                                            }
+                                        }
+                                        .clickable {
+                                            if (multiSelectMode) {
+                                                if (isSelected) selectedPaths.remove(entry.relativePath)
+                                                else selectedPaths.add(entry.relativePath)
+                                            } else {
+                                                onOpenEntry(isRemoteTab, entry)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("file_row_${entry.name}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (multiSelectMode) {
+                                        IconButton(
+                                            onClick = {
+                                                if (isSelected) selectedPaths.remove(entry.relativePath)
+                                                else selectedPaths.add(entry.relativePath)
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSelected) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
+                                                contentDescription = "Select ${entry.name}",
+                                                tint = if (isSelected) RemoteCyanGlow else RemoteTextMuted,
+                                            )
+                                        }
+                                    } else if (!entry.isDirectory) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .testTag("drag_handle_${entry.name}"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DragIndicator,
+                                                contentDescription = "Long-press and drag ${entry.name} to share",
+                                                tint = RemoteTextMuted,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+
+                                    Icon(
+                                        imageVector = when {
+                                            entry.isDirectory -> Icons.Filled.Folder
+                                            isImg -> Icons.Filled.Image
+                                            isVid -> Icons.Filled.VideoFile
+                                            isAud -> Icons.Filled.AudioFile
+                                            isApk -> Icons.Filled.Android
+                                            isPdf -> Icons.Filled.PictureAsPdf
+                                            isZip -> Icons.Filled.FolderZip
+                                            else -> Icons.Filled.Description
+                                        },
+                                        contentDescription = null,
+                                        tint = when {
+                                            entry.isDirectory -> RemoteCyanGlow
+                                            isImg -> RemotePurpleAccent
+                                            isVid || isAud -> RemoteOnlineGreen
+                                            isApk -> Color(0xFF4ADE80)
+                                            else -> RemoteElectricBlue
+                                        },
+                                    )
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            color = RemoteTextPrimary,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val meta = buildString {
+                                            append(if (entry.isDirectory) "Folder" else formatFileBytes(entry.sizeBytes))
+                                            val ts = formatFileTimestamp(entry.lastModifiedMs)
+                                            if (ts.isNotEmpty()) append(" · $ts")
+                                        }
+                                        Text(
+                                            text = meta,
+                                            color = RemoteTextMuted,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    if (!entry.isDirectory) {
+                                        if (isRemoteTab) {
+                                            IconButton(
+                                                onClick = { onDownloadRemoteEntries(listOf(entry)) },
+                                                modifier = Modifier.testTag("download_file_${entry.name}"),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Download,
+                                                    contentDescription = "Download ${entry.name}",
+                                                    tint = RemoteOnlineGreen,
+                                                )
+                                            }
+                                        } else {
+                                            IconButton(
+                                                onClick = {
+                                                    if (isRemoteConnected) {
+                                                        onUploadLocalEntries(listOf(entry), remoteFileList.relativePath)
+                                                    } else {
+                                                        com.example.host.DeviceManagementHelper.shareLocalEntries(
+                                                            context,
+                                                            listOf(entry),
+                                                            localStorageTreeUri,
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("send_file_${entry.name}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isRemoteConnected) Icons.AutoMirrored.Filled.Send else Icons.Filled.Share,
+                                                    contentDescription = if (isRemoteConnected) "Send ${entry.name}" else "Share ${entry.name}",
+                                                    tint = if (isRemoteConnected) RemoteCyanGlow else RemotePurpleAccent,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Box {
+                                        IconButton(
+                                            onClick = { showRowMenu = true },
+                                            modifier = Modifier.testTag("file_menu_${entry.name}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.MoreVert,
+                                                contentDescription = "More actions for ${entry.name}",
+                                                tint = RemoteTextMuted,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showRowMenu,
+                                            onDismissRequest = { showRowMenu = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (entry.isDirectory) "Open Folder" else "Preview") },
+                                                leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    onOpenEntry(isRemoteTab, entry)
+                                                },
+                                            )
+                                            if (!isRemoteTab && !entry.isDirectory) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Open With App") },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                                                    onClick = {
+                                                        showRowMenu = false
+                                                        com.example.host.DeviceManagementHelper.openLocalEntryWithSystem(
+                                                            context,
+                                                            entry,
+                                                            localStorageTreeUri,
+                                                        )
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Share via Apps") },
+                                                    leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                                    onClick = {
+                                                        showRowMenu = false
+                                                        com.example.host.DeviceManagementHelper.shareLocalEntries(
+                                                            context,
+                                                            listOf(entry),
+                                                            localStorageTreeUri,
+                                                        )
+                                                    },
+                                                )
+                                                if (isRemoteConnected) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Send to $targetName") },
+                                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, null) },
+                                                        onClick = {
+                                                            showRowMenu = false
+                                                            onUploadLocalEntries(listOf(entry), remoteFileList.relativePath)
+                                                        },
+                                                    )
+                                                }
+                                            } else if (isRemoteTab && !entry.isDirectory && isRemoteConnected) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Download to This Device") },
+                                                    leadingIcon = { Icon(Icons.Filled.Download, null) },
+                                                    onClick = {
+                                                        showRowMenu = false
+                                                        onDownloadRemoteEntries(listOf(entry))
+                                                    },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Rename") },
+                                                leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    renameDraft = entry.name
+                                                    renameTarget = entry
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Copy") },
+                                                leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    clipboard = FileClipboardState(isRemoteTab, listOf(entry.relativePath), isMove = false)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Move") },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    clipboard = FileClipboardState(isRemoteTab, listOf(entry.relativePath), isMove = true)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Properties") },
+                                                leadingIcon = { Icon(Icons.Filled.Info, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    propertiesTarget = entry
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete") },
+                                                leadingIcon = { Icon(Icons.Filled.DeleteOutline, null) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    deleteConfirmPaths = listOf(entry.relativePath)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Drag Ghost Pill following finger while dragging to share
+        if (draggingEntries.isNotEmpty()) {
+            val label = if (draggingEntries.size == 1) {
+                draggingEntries.first().name
+            } else {
+                "${draggingEntries.size} files"
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color(0xEE0F294A),
+                border = BorderStroke(1.5.dp, RemoteCyanGlow),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (dragFingerRoot.x - 140f).roundToInt(),
+                            (dragFingerRoot.y - 120f).roundToInt(),
+                        )
+                    }
+                    .testTag("dragging_file_ghost"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = RemoteTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -874,35 +1779,37 @@ fun AppManagementActionScreen(
             }
         },
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .widthIn(max = 760.dp)
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
-                DetectedAppPanel(
-                    deviceName = targetName,
-                    activeApp = activeApp,
-                    onOpenRemoteScreen = onOpenViewer,
-                )
-            }
+            DetectedAppPanel(
+                deviceName = targetName,
+                activeApp = activeApp,
+                onOpenRemoteScreen = onOpenViewer,
+            )
 
-            item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Filter installed apps by name or package…") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Filter installed apps by name or package…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             if (filtered.isEmpty()) {
-                item {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     GlassNavyCard {
                         Column(
                             modifier = Modifier
@@ -922,51 +1829,59 @@ fun AppManagementActionScreen(
                     }
                 }
             } else {
-                items(filtered.take(60), key = { it.packageName }) { app ->
-                    GlassNavyCard(cornerRadius = 14.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Apps,
-                                contentDescription = null,
-                                tint = if (app.isSystemApp) RemoteElectricBlue else RemoteCyanGlow,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = app.appName,
-                                    color = RemoteTextPrimary,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = app.packageName,
-                                    color = RemoteTextMuted,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (app.dailyMinutesUsed > 0) {
-                                StatusBadge(
-                                    text = "${app.dailyMinutesUsed}m",
-                                    textColor = RemoteCyanGlow,
-                                    containerColor = RemoteCyanGlow.copy(alpha = 0.14f),
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onLaunchApp(app.packageName) },
-                                border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.6f)),
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filtered.take(60), key = { it.packageName }) { app ->
+                        GlassNavyCard(cornerRadius = 14.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Open", color = RemoteTextPrimary)
+                                Icon(
+                                    imageVector = Icons.Filled.Apps,
+                                    contentDescription = null,
+                                    tint = if (app.isSystemApp) RemoteElectricBlue else RemoteCyanGlow,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.appName,
+                                        color = RemoteTextPrimary,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        color = RemoteTextMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (app.dailyMinutesUsed > 0) {
+                                    StatusBadge(
+                                        text = "${app.dailyMinutesUsed}m",
+                                        textColor = RemoteCyanGlow,
+                                        containerColor = RemoteCyanGlow.copy(alpha = 0.14f),
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onLaunchApp(app.packageName) },
+                                    border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.6f)),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Open", color = RemoteTextPrimary)
+                                }
                             }
                         }
                     }
@@ -1004,97 +1919,101 @@ fun ScreenTimeActionScreen(
         titleTestTag = "screen_time_title",
         onBack = onBack,
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .widthIn(max = 760.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
-                GlassNavyCard {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+            GlassNavyCard {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Filled.AccessTime, null, tint = RemoteOnlineGreen)
-                            Text(
-                                text = "Infinite Access Active",
-                                color = RemoteTextPrimary,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
+                        Icon(Icons.Filled.AccessTime, null, tint = RemoteOnlineGreen)
                         Text(
-                            text = "All remote functions, screen viewing, file browsing, and app controls operate with unlimited time—no daily budgets, countdown timers, or downtime lockouts.",
-                            color = RemoteTextMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        StatusBadge(
-                            text = "Unlimited · No Time Limits",
-                            textColor = RemoteOnlineGreen,
-                            containerColor = RemoteOnlineGreenContainer,
-                            icon = Icons.Filled.CheckCircle,
-                        )
-                        Text(
-                            text = if (hasUsageAccess) "Measured Screen Activity Today: ${totalMinutesToday}m" else "Usage Stats Optional Access",
+                            text = "Infinite Access Active",
                             color = RemoteTextPrimary,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.titleMedium,
                         )
-                        if (!hasUsageAccess) {
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                    }
-                                },
-                                border = BorderStroke(1.dp, RemoteCyanGlow),
-                            ) {
-                                Text("Optional: View Usage Stats in Settings", color = RemoteCyanGlow)
-                            }
+                    }
+                    Text(
+                        text = "All remote functions, screen viewing, file browsing, and app controls operate with unlimited time—no daily budgets or lockouts.",
+                        color = RemoteTextMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    StatusBadge(
+                        text = "Unlimited · No Time Limits",
+                        textColor = RemoteOnlineGreen,
+                        containerColor = RemoteOnlineGreenContainer,
+                        icon = Icons.Filled.CheckCircle,
+                    )
+                    Text(
+                        text = if (hasUsageAccess) "Measured Screen Activity Today: ${totalMinutesToday}m" else "Usage Stats Optional Access",
+                        color = RemoteTextPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMonoFontFamily,
+                    )
+                    if (!hasUsageAccess) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                            border = BorderStroke(1.dp, RemoteCyanGlow),
+                        ) {
+                            Text("Optional: View Usage Stats in Settings", color = RemoteCyanGlow)
                         }
                     }
                 }
             }
 
             if (apps.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "App Activity Overview (${apps.size} apps · Unrestricted)",
-                        color = RemoteTextPrimary,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                }
-                items(apps.take(30), key = { it.packageName }) { app ->
-                    GlassNavyCard(cornerRadius = 14.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(Icons.Filled.Apps, null, tint = RemoteCyanGlow, modifier = Modifier.size(20.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.appName, color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (app.dailyMinutesUsed > 0) "Used today: ${app.dailyMinutesUsed} min" else app.packageName,
-                                    color = RemoteTextMuted,
-                                    style = MaterialTheme.typography.labelSmall,
+                Text(
+                    text = "App Activity Overview (${apps.size} apps · Unrestricted)",
+                    color = RemoteTextPrimary,
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(apps.take(30), key = { it.packageName }) { app ->
+                        GlassNavyCard(cornerRadius = 14.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Filled.Apps, null, tint = RemoteCyanGlow, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.appName, color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = if (app.dailyMinutesUsed > 0) "Used today: ${app.dailyMinutesUsed} min" else app.packageName,
+                                        color = RemoteTextMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                StatusBadge(
+                                    text = "Unlimited",
+                                    textColor = RemoteOnlineGreen,
+                                    containerColor = RemoteOnlineGreenContainer,
                                 )
                             }
-                            StatusBadge(
-                                text = "Unlimited",
-                                textColor = RemoteOnlineGreen,
-                                containerColor = RemoteOnlineGreenContainer,
-                            )
                         }
                     }
                 }
@@ -1132,9 +2051,10 @@ fun DeviceSettingsActionScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .widthIn(max = 760.dp)
+                .imePadding(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isRemoteConnected) {
                 item {
@@ -1423,15 +2343,15 @@ fun RealTimeAudioActionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 1. Device Audio Volume & Mute Control Card
             item {
                 GlassNavyCard {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

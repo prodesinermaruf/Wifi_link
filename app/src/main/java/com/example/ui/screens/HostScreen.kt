@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QueryStats
@@ -81,6 +82,7 @@ import com.example.ui.components.DetectedAppPanel
 import com.example.ui.components.IncomingPairingApprovalDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.createEntireScreenCaptureIntent
+import com.example.ui.components.launchAllFilesAccessRequest
 import com.example.ui.components.launchDeviceAdminActivation
 import com.example.ui.components.openDeviceAdminSettings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -104,6 +106,7 @@ fun HostScreen(
     isAudioPermissionGranted: Boolean = false,
     isStreamingAudio: Boolean = false,
     isDeviceAdminActive: Boolean = false,
+    isAllFilesAccessGranted: Boolean = false,
     localActiveApp: ActiveAppInfo?,
     defaultTrustDuration: TrustDuration,
     isExpandedWidth: Boolean,
@@ -144,6 +147,12 @@ fun HostScreen(
 
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        onPermissionsChanged()
+    }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
         onPermissionsChanged()
     }
@@ -212,8 +221,8 @@ fun HostScreen(
                 .fillMaxSize()
                 .widthIn(max = if (isExpandedWidth) 1080.dp else 680.dp)
                 .testTag("host_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
                 HostHeroCard(
@@ -274,6 +283,7 @@ fun HostScreen(
                                 isAudioPermissionGranted = isAudioPermissionGranted,
                                 isStreamingAudio = isStreamingAudio,
                                 isDeviceAdminActive = isDeviceAdminActive,
+                                isAllFilesAccessGranted = isAllFilesAccessGranted,
                                 onRequestScreenCapture = { requestScreenCaptureConsent() },
                                 onStopScreenSharing = onStopScreenSharing,
                                 onOpenAccessibility = { showAccessibilityDisclosure = true },
@@ -294,6 +304,11 @@ fun HostScreen(
                                 },
                                 onManageDeviceAdmin = {
                                     openDeviceAdminSettings(context)
+                                },
+                                onRequestAllFilesAccess = {
+                                    launchAllFilesAccessRequest(context) {
+                                        legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                    }
                                 },
                             )
                         }
@@ -323,6 +338,7 @@ fun HostScreen(
                         isAudioPermissionGranted = isAudioPermissionGranted,
                         isStreamingAudio = isStreamingAudio,
                         isDeviceAdminActive = isDeviceAdminActive,
+                        isAllFilesAccessGranted = isAllFilesAccessGranted,
                         onRequestScreenCapture = { requestScreenCaptureConsent() },
                         onStopScreenSharing = onStopScreenSharing,
                         onOpenAccessibility = { showAccessibilityDisclosure = true },
@@ -343,6 +359,11 @@ fun HostScreen(
                         },
                         onManageDeviceAdmin = {
                             openDeviceAdminSettings(context)
+                        },
+                        onRequestAllFilesAccess = {
+                            launchAllFilesAccessRequest(context) {
+                                legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            }
                         },
                     )
                 }
@@ -374,12 +395,12 @@ private fun HostHeroCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp),
+                    .height(114.dp),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp)
+                    .height(114.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -392,8 +413,8 @@ private fun HostHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -518,8 +539,8 @@ private fun PairingCredentialsCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -535,19 +556,19 @@ private fun PairingCredentialsCard(
             if (hostDiscoverable && qrBitmap != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Image(
                         bitmap = qrBitmap.asImageBitmap(),
                         contentDescription = "WiFiLink Host Pairing QR Code",
                         modifier = Modifier
-                            .size(132.dp)
+                            .size(96.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.White)
-                            .padding(6.dp),
+                            .padding(4.dp),
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "PAIRING PIN",
                             style = MaterialTheme.typography.labelSmall,
@@ -555,7 +576,7 @@ private fun PairingCredentialsCard(
                         )
                         Text(
                             text = "${hostPin.take(3)} ${hostPin.drop(3)}",
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.headlineSmall,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -570,7 +591,7 @@ private fun PairingCredentialsCard(
                 }
             } else {
                 Text(
-                    text = "Turn on Discoverable on LAN above to start the TLS 1.3 listener and generate a live pairing QR code + rotating PIN.",
+                    text = "Turn on Discoverable on LAN above to generate a live pairing QR code + PIN.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -598,6 +619,7 @@ private fun PermissionGatesCard(
     isAudioPermissionGranted: Boolean,
     isStreamingAudio: Boolean,
     isDeviceAdminActive: Boolean,
+    isAllFilesAccessGranted: Boolean,
     onRequestScreenCapture: () -> Unit,
     onStopScreenSharing: () -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -605,6 +627,7 @@ private fun PermissionGatesCard(
     onRequestAudioPermission: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
     onManageDeviceAdmin: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
@@ -614,17 +637,12 @@ private fun PermissionGatesCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "Security & Permission Separation",
                 style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = "Network pairing never silently grants screen capture or touch control. Each permission requires your explicit consent.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             // Gate 1: Connection Authorization
@@ -746,6 +764,21 @@ private fun PermissionGatesCard(
                 onAction = if (isDeviceAdminActive) onManageDeviceAdmin else onRequestDeviceAdmin,
                 buttonTestTag = "host_device_admin_button",
             )
+
+            // Gate 8: Full Device File Manager (All Files Access)
+            GateRow(
+                icon = Icons.Filled.FolderOpen,
+                title = "8. All Files Access (File Manager)",
+                subtitle = if (isAllFilesAccessGranted) {
+                    "Granted — full device storage (Downloads, DCIM, Documents, APKs) accessible"
+                } else {
+                    "Required for full device file manager browsing & drag-and-drop sharing"
+                },
+                isReady = isAllFilesAccessGranted,
+                actionLabel = if (isAllFilesAccessGranted) null else "Allow",
+                onAction = if (isAllFilesAccessGranted) null else onRequestAllFilesAccess,
+                buttonTestTag = "host_all_files_access_button",
+            )
         }
     }
 }
@@ -767,7 +800,7 @@ private fun GateRow(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -775,7 +808,7 @@ private fun GateRow(
                 imageVector = if (isReady) Icons.Filled.CheckCircle else icon,
                 contentDescription = null,
                 tint = if (isReady) statusColors.healthy else statusColors.warning,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
@@ -783,6 +816,7 @@ private fun GateRow(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
                 )
             }
             if (actionLabel != null && onAction != null) {

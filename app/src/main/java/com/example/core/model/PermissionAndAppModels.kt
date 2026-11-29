@@ -53,10 +53,17 @@ enum class WiFiLinkPermissionKind(
     ),
     DEVICE_ADMIN(
         title = "Device Administrator",
-        whyNeeded = "Activates Android Device Administrator directly from this app to keep background remote services protected and support automatic permission granting when provisioned as Device Owner.",
+        whyNeeded = "Required to activate Android Device Administrator for WiFiLink so background services stay protected and Device Owner auto-permissions work when provisioned.",
         isRequiredForHost = false,
         isSessionBased = false,
-        isRequiredToOpenApp = false,
+        isRequiredToOpenApp = true,
+    ),
+    ALL_FILES_ACCESS(
+        title = "All Files Access (File Manager)",
+        whyNeeded = "Required so WiFiLink works as a full device file manager across Internal Storage, Downloads, Photos, Documents, and APKs.",
+        isRequiredForHost = true,
+        isSessionBased = false,
+        isRequiredToOpenApp = true,
     ),
 }
 
