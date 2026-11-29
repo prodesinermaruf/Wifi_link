@@ -92,6 +92,8 @@ sealed interface ControlMessage {
         val targetBitrateBps: Int? = null,
         val maxWidth: Int? = null,
         val maxHeight: Int? = null,
+        val requestHighFpsCapture: Boolean = false,
+        val preferFastUiMirror: Boolean? = null,
     ) : ControlMessage
 
     @Serializable

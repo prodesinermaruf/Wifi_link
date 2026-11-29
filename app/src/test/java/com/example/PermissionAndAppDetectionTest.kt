@@ -844,4 +844,68 @@ class PermissionAndAppDetectionTest {
             server.stop()
         }
     }
+
+    @Test
+    fun `fast ui mirror mode streams 30-60 fps frames without media projection or cast throttle`() = runBlocking {
+        val frames = java.util.concurrent.CopyOnWriteArrayList<com.example.core.model.VideoFramePacket>()
+        val statuses = java.util.concurrent.CopyOnWriteArrayList<ControlMessage.StreamStatus>()
+        val samplePacket = com.example.core.model.VideoFramePacket(
+            flags = com.example.core.model.VideoFramePacket.FLAG_JPEG_IMAGE,
+            ptsUs = 1_000L,
+            width = 360,
+            height = 640,
+            rotation = 0,
+            data = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()),
+        )
+        var fastUiRequests = 0
+        val mirror = com.example.host.AccessibilityScreenMirror(
+            onVideoFrame = { frames += it },
+            onStreamStatus = { statuses += it },
+            captureProvider = { _, fastUiOnly, _, onResult ->
+                if (fastUiOnly) {
+                    fastUiRequests++
+                    onResult(com.example.host.AccessibilityCaptureOutcome.Frame(samplePacket, "fastUiMirror"))
+                } else {
+                    onResult(com.example.host.AccessibilityCaptureOutcome.Throttled)
+                }
+            },
+        )
+        mirror.onAccessibilityServiceChanged(true)
+        mirror.onMediaProjectionStateChanged(false)
+        mirror.setControllerConnected(true)
+        mirror.onStreamControl(ControlMessage.StreamControl(requestKeyframe = true, preferFastUiMirror = true))
+
+        repeat(40) {
+            if (frames.size >= 12) return@repeat
+            delay(20)
+        }
+        mirror.setControllerConnected(false)
+
+        assertTrue(mirror.isFastUiMirrorEnabled == false) // reset on disconnect
+        assertTrue("Expected fast UI frames without Cast, got ${frames.size}", frames.size >= 12)
+        assertTrue(fastUiRequests >= 12)
+        assertTrue(statuses.any { it.message?.contains("30–60 FPS") == true })
+    }
+
+    @Test
+    fun `background host requirements allow headless LAN hosting without camera or microphone`() {
+        val app = context.applicationContext as WiFiLinkApplication
+        val netConnected = com.example.core.model.NetworkReadiness(
+            isWifiOrLanConnected = true,
+            networkLabel = "Wi-Fi",
+            localIpAddress = "192.168.1.50",
+        )
+        val netOffline = com.example.core.model.NetworkReadiness(
+            isWifiOrLanConnected = false,
+            networkLabel = "Offline",
+            localIpAddress = null,
+        )
+        val prefsAuto = com.example.core.data.AppPreferences(
+            deviceName = "BgHost",
+            autoStartHostOnAdvancedLogin = true,
+        )
+        assertTrue(app.container.hasBackgroundHostRequirements(netConnected, prefsAuto))
+        assertFalse(app.container.hasBackgroundHostRequirements(netOffline, prefsAuto))
+        assertFalse(app.container.tryAutoGrantAdminPermissions()) // Not device owner in unit test environment
+    }
 }

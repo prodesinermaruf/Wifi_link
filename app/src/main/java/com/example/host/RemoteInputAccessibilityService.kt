@@ -88,6 +88,7 @@ object AccessibilityBridge {
     fun captureScreenFrame(
         maxDimension: Int,
         executor: Executor,
+        fastUiOnly: Boolean = false,
         onResult: (AccessibilityCaptureOutcome) -> Unit,
     ) {
         val service = activeService
@@ -95,13 +96,14 @@ object AccessibilityBridge {
             onResult(AccessibilityCaptureOutcome.Unavailable)
             return
         }
-        service.captureScreenSnapshot(maxDimension, executor, onResult)
+        service.captureScreenSnapshot(maxDimension, executor, fastUiOnly, onResult)
     }
 }
 
 class RemoteInputAccessibilityService : AccessibilityService() {
 
     private var reusableScaledBitmap: Bitmap? = null
+    private var reusableTreeBitmap: Bitmap? = null
     private val reusableBaos = ByteArrayOutputStream(48 * 1024)
     private val fastScalePaint = Paint().apply { isFilterBitmap = false }
 
@@ -141,6 +143,10 @@ class RemoteInputAccessibilityService : AccessibilityService() {
             if (!it.isRecycled) it.recycle()
         }
         reusableScaledBitmap = null
+        reusableTreeBitmap?.let {
+            if (!it.isRecycled) it.recycle()
+        }
+        reusableTreeBitmap = null
         AccessibilityBridge.onDisconnected()
         super.onDestroy()
     }
@@ -148,9 +154,16 @@ class RemoteInputAccessibilityService : AccessibilityService() {
     fun captureScreenSnapshot(
         maxDimension: Int,
         executor: Executor,
+        fastUiOnly: Boolean = false,
         onResult: (AccessibilityCaptureOutcome) -> Unit,
     ) {
         val (screenW, screenH) = currentScreenPixels()
+        if (fastUiOnly) {
+            executor.execute {
+                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false, fastUi = true))
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
                 takeScreenshot(
@@ -236,6 +249,7 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         screenH: Int,
         maxDimension: Int,
         isSecure: Boolean,
+        fastUi: Boolean = false,
     ): AccessibilityCaptureOutcome {
         return runCatching {
             val collected = mutableListOf<AccessibilityNodeVisual>()
@@ -252,6 +266,17 @@ class RemoteInputAccessibilityService : AccessibilityService() {
             for (root in roots) {
                 collectNodeVisuals(root, depth = 0, out = collected)
             }
+            val safeW = screenW.coerceAtLeast(360)
+            val safeH = screenH.coerceAtLeast(360)
+            val (dstW, dstH) = MediaCodecScreenStreamer.scaleKeepingAspect(safeW, safeH, maxDimension)
+            val treeBitmap = reusableTreeBitmap?.takeIf {
+                !it.isRecycled && it.width == dstW && it.height == dstH
+            } ?: run {
+                reusableTreeBitmap?.let { if (!it.isRecycled) it.recycle() }
+                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.RGB_565).also {
+                    reusableTreeBitmap = it
+                }
+            }
             val packet = AccessibilityScreenRenderer.renderNodeTreeToPacket(
                 screenWidth = screenW,
                 screenHeight = screenH,
@@ -259,8 +284,16 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                 activePackageLabel = pkgLabel,
                 isSecureWindow = isSecure,
                 maxDimension = maxDimension,
+                reusableBitmap = treeBitmap,
+                reusableBaos = reusableBaos,
+                jpegQuality = if (fastUi) 50 else 58,
             )
-            AccessibilityCaptureOutcome.Frame(packet, if (isSecure) "secureWindowMirror" else "windowTree")
+            val kind = when {
+                isSecure -> "secureWindowMirror"
+                fastUi -> "fastUiMirror"
+                else -> "windowTree"
+            }
+            AccessibilityCaptureOutcome.Frame(packet, kind)
         }.getOrElse {
             AccessibilityCaptureOutcome.Unavailable
         }

@@ -650,16 +650,58 @@ fun MandatoryPermissionGateScreen(
 ) {
     val context = LocalContext.current
     val statusColors = LocalStatusColors.current
+    val autoChainActive = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val allowSettingsChain = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val firstOpenRuntimePrompted = remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    val requiredStates = summary.requiredToOpenStates
+    val grantedCount = requiredStates.count { it.isGranted }
+    val totalCount = requiredStates.size.coerceAtLeast(1)
+    val nextMissing = summary.missingRequiredPermissions.firstOrNull()
+
+    lateinit var triggerGrantFor: (WiFiLinkPermissionKind) -> Unit
+
+    fun continueAutoChainAfterRuntimePrompt() {
+        onRecheckPermissions()
+        if (!autoChainActive.value) return
+        val hasCamera = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasCamera) {
+            triggerGrantFor(WiFiLinkPermissionKind.CAMERA)
+            return
+        }
+        val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            triggerGrantFor(WiFiLinkPermissionKind.MICROPHONE)
+            return
+        }
+        val shouldOpenSettings = allowSettingsChain.value
+        autoChainActive.value = false
+        allowSettingsChain.value = false
+        if (shouldOpenSettings) {
+            val nextSpecial = summary.missingRequiredPermissions.firstOrNull {
+                it.kind == WiFiLinkPermissionKind.USAGE_STATS || it.kind == WiFiLinkPermissionKind.ACCESSIBILITY
+            }
+            if (nextSpecial != null) {
+                triggerGrantFor(nextSpecial.kind)
+            }
+        }
+    }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> onRecheckPermissions() }
+    ) { _ -> continueAutoChainAfterRuntimePrompt() }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> onRecheckPermissions() }
+    ) { _ -> continueAutoChainAfterRuntimePrompt() }
     val audioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> onRecheckPermissions() }
+    ) { _ -> continueAutoChainAfterRuntimePrompt() }
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -669,12 +711,7 @@ fun MandatoryPermissionGateScreen(
         onRecheckPermissions()
     }
 
-    val requiredStates = summary.requiredToOpenStates
-    val grantedCount = requiredStates.count { it.isGranted }
-    val totalCount = requiredStates.size.coerceAtLeast(1)
-    val nextMissing = summary.missingRequiredPermissions.firstOrNull()
-
-    fun triggerGrantFor(kind: WiFiLinkPermissionKind) {
+    triggerGrantFor = { kind ->
         launchPermissionRequest(
             context = context,
             kind = kind,
@@ -682,7 +719,7 @@ fun MandatoryPermissionGateScreen(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
-                    onRecheckPermissions()
+                    continueAutoChainAfterRuntimePrompt()
                 }
             },
             requestCameraPermission = {
@@ -698,6 +735,35 @@ fun MandatoryPermissionGateScreen(
                 }
             },
         )
+    }
+
+    // Automatically re-check all permissions on open and periodically while gate is open
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        onRecheckPermissions()
+        while (true) {
+            kotlinx.coroutines.delay(1_200L)
+            onRecheckPermissions()
+        }
+    }
+
+    // On first time open, automatically start runtime permission prompts if not yet granted
+    androidx.compose.runtime.LaunchedEffect(summary.lastRecheckedMs) {
+        if (summary.lastRecheckedMs > 0L &&
+            !summary.setupAcknowledged &&
+            !firstOpenRuntimePrompted.value
+        ) {
+            val firstRuntime = summary.missingRequiredPermissions.firstOrNull {
+                it.kind == WiFiLinkPermissionKind.NOTIFICATIONS ||
+                    it.kind == WiFiLinkPermissionKind.CAMERA ||
+                    it.kind == WiFiLinkPermissionKind.MICROPHONE
+            }
+            firstOpenRuntimePrompted.value = true
+            if (firstRuntime != null) {
+                autoChainActive.value = true
+                allowSettingsChain.value = false
+                triggerGrantFor(firstRuntime.kind)
+            }
+        }
     }
 
     Scaffold(
@@ -722,7 +788,11 @@ fun MandatoryPermissionGateScreen(
                 ) {
                     if (nextMissing != null) {
                         Button(
-                            onClick = { triggerGrantFor(nextMissing.kind) },
+                            onClick = {
+                                autoChainActive.value = true
+                                allowSettingsChain.value = true
+                                triggerGrantFor(nextMissing.kind)
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = RemoteCyanGlow,
                                 contentColor = Color(0xFF031422),
@@ -740,7 +810,7 @@ fun MandatoryPermissionGateScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Grant Next: ${nextMissing.kind.title}",
+                                text = "Auto-Grant Next: ${nextMissing.kind.title}",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -763,7 +833,7 @@ fun MandatoryPermissionGateScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Re-check Permissions", color = RemoteTextPrimary)
+                        Text("Re-check All Permissions", color = RemoteTextPrimary)
                     }
                 }
             }

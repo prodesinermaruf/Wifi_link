@@ -178,9 +178,18 @@ class RemoteControlsUiTest {
             }.getOrDefault(false)
         }
 
-        // Verify remote controls still work alongside Accessibility screen mirror
+        // Verify remote controls, Fast UI 30-60 FPS (No Cast) toggle, and Boost 60 FPS button work alongside Accessibility screen mirror
+        composeRule.onNodeWithTag("viewer_fast_ui_toggle_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("viewer_fast_ui_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("viewer_boost_fps_button").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("remote_volume_up_button").performClick()
         val actions = sentCommands.filterIsInstance<ControlMessage.InputSystemAction>().map { it.action }
+        val streamControls = sentCommands.filterIsInstance<ControlMessage.StreamControl>()
         assertTrue(SystemActionType.VOLUME_UP in actions)
+        assertTrue(streamControls.any { it.requestHighFpsCapture })
+        assertTrue(streamControls.any { it.preferFastUiMirror == true })
+        assertTrue(streamControls.any { it.preferFastUiMirror == false })
     }
 }

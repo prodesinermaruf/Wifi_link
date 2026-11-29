@@ -1,9 +1,16 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -43,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
@@ -95,10 +103,15 @@ private data class NavTabItem(
 )
 
 class MainActivity : ComponentActivity() {
+    private val pending60FpsRequest = mutableStateOf(false)
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(com.example.host.HostForegroundService.EXTRA_REQUEST_60FPS_CAPTURE, false) == true) {
+            pending60FpsRequest.value = true
+        }
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val app = application
@@ -110,10 +123,21 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             )
+            val request60FpsNow by pending60FpsRequest
             WiFiLinkApp(
                 viewModel = viewModel,
                 widthSizeClass = windowSizeClass.widthSizeClass,
+                request60FpsPrompt = request60FpsNow,
+                onConsume60FpsPrompt = { pending60FpsRequest.value = false },
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(com.example.host.HostForegroundService.EXTRA_REQUEST_60FPS_CAPTURE, false)) {
+            pending60FpsRequest.value = true
         }
     }
 }
@@ -122,7 +146,10 @@ class MainActivity : ComponentActivity() {
 fun WiFiLinkApp(
     viewModel: WiFiLinkViewModel,
     widthSizeClass: WindowWidthSizeClass,
+    request60FpsPrompt: Boolean = false,
+    onConsume60FpsPrompt: () -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val accountRole by viewModel.accountRole.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
@@ -168,11 +195,34 @@ fun WiFiLinkApp(
     val audioRecordings by viewModel.audioRecordings.collectAsStateWithLifecycle()
     val playingAudioPath by viewModel.playingAudioPath.collectAsStateWithLifecycle()
 
+    val quick60FpsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            viewModel.onMediaProjectionResult(result.resultCode, result.data)
+        }
+    }
+
+    LaunchedEffect(request60FpsPrompt, permissionSummary.allRequiredPermissionsGranted) {
+        if (request60FpsPrompt && permissionSummary.allRequiredPermissionsGranted) {
+            onConsume60FpsPrompt()
+            val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            if (mpm != null) {
+                quick60FpsLauncher.launch(com.example.ui.components.createEntireScreenCaptureIntent(mpm))
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.recheckPermissions()
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
                 viewModel.recheckPermissions()
+                com.example.host.HostForegroundService.startListening(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -313,7 +363,16 @@ fun WiFiLinkApp(
                     .testTag("permission_gate_loading"),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = RemoteCyanGlow)
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = RemoteCyanGlow)
+                    Text(
+                        text = "Checking all permissions…",
+                        color = androidx.compose.ui.graphics.Color(0xFFE2E8F0),
+                    )
+                }
             }
         } else if (!permissionSummary.allRequiredPermissionsGranted) {
             MandatoryPermissionGateScreen(

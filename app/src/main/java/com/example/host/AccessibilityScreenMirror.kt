@@ -74,6 +74,9 @@ object AccessibilityScreenRenderer {
         activePackageLabel: String?,
         isSecureWindow: Boolean,
         maxDimension: Int = 720,
+        reusableBitmap: Bitmap? = null,
+        reusableBaos: ByteArrayOutputStream? = null,
+        jpegQuality: Int = 54,
     ): VideoFramePacket {
         val safeW = screenWidth.coerceAtLeast(360)
         val safeH = screenHeight.coerceAtLeast(360)
@@ -81,7 +84,15 @@ object AccessibilityScreenRenderer {
         val scaleX = targetW.toFloat() / safeW.toFloat()
         val scaleY = targetH.toFloat() / safeH.toFloat()
 
-        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val ownsBitmap = reusableBitmap == null ||
+            reusableBitmap.isRecycled ||
+            reusableBitmap.width != targetW ||
+            reusableBitmap.height != targetH
+        val bitmap = if (ownsBitmap) {
+            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+        } else {
+            reusableBitmap!!
+        }
         try {
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.parseColor("#0B1117"))
@@ -163,7 +174,7 @@ object AccessibilityScreenRenderer {
                 val bannerText = if (isSecureWindow) {
                     "Secure Window Layout Mirror · Control Active"
                 } else {
-                    "Accessibility Mirror · $activePackageLabel"
+                    "Fast Live UI Mirror · $activePackageLabel"
                 }
                 val bannerH = (targetH * 0.045f).coerceIn(28f, 48f)
                 canvas.drawRect(0f, 0f, targetW.toFloat(), bannerH, bannerBgPaint)
@@ -173,9 +184,15 @@ object AccessibilityScreenRenderer {
                 canvas.drawText(clipped, 12f, textY, bannerTextPaint)
             }
 
-            return encodeBitmapToJpegPacket(bitmap, quality = 70)
+            return encodeBitmapToJpegPacket(
+                bitmap = bitmap,
+                quality = jpegQuality,
+                reusableBaos = reusableBaos,
+            )
         } finally {
-            bitmap.recycle()
+            if (ownsBitmap) {
+                bitmap.recycle()
+            }
         }
     }
 }
@@ -183,6 +200,19 @@ object AccessibilityScreenRenderer {
 class AccessibilityScreenMirror(
     private val onVideoFrame: (VideoFramePacket) -> Unit,
     private val onStreamStatus: (ControlMessage.StreamStatus) -> Unit,
+    private val captureProvider: (
+        maxDimension: Int,
+        fastUiOnly: Boolean,
+        executor: Executor,
+        onResult: (AccessibilityCaptureOutcome) -> Unit,
+    ) -> Unit = { maxDim, fastUiOnly, executor, callback ->
+        AccessibilityBridge.captureScreenFrame(
+            maxDimension = maxDim,
+            executor = executor,
+            fastUiOnly = fastUiOnly,
+            onResult = callback,
+        )
+    },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val captureExecutor: Executor = Executors.newSingleThreadExecutor { r ->
@@ -193,7 +223,11 @@ class AccessibilityScreenMirror(
     private val controllerConnected = AtomicBoolean(false)
     private val mediaProjectionActive = AtomicBoolean(false)
     private val accessibilityEnabled = AtomicBoolean(false)
+    private val fastUiMirrorMode = AtomicBoolean(false)
     private val captureInFlight = AtomicBoolean(false)
+
+    val isFastUiMirrorEnabled: Boolean
+        get() = fastUiMirrorMode.get()
 
     private val targetMaxDimension = AtomicInteger(720)
     private val adaptiveIntervalMs = AtomicLong(42L)
@@ -211,11 +245,16 @@ class AccessibilityScreenMirror(
     @Volatile
     private var lastReportedH: Int = 0
 
+    @Volatile
+    private var lastReportedSource: String? = null
+
     fun setControllerConnected(connected: Boolean) {
         controllerConnected.set(connected)
         if (!connected) {
             lastReportedW = 0
             lastReportedH = 0
+            lastReportedSource = null
+            fastUiMirrorMode.set(false)
         }
         evaluateLoopState()
         if (connected) {
@@ -239,10 +278,21 @@ class AccessibilityScreenMirror(
         }
     }
 
+    fun setFastUiMirror(enabled: Boolean) {
+        fastUiMirrorMode.set(enabled)
+        adaptiveIntervalMs.set(if (enabled) 16L else 42L)
+        if (shouldRun()) {
+            refreshSignals.trySend(Unit)
+        }
+    }
+
     fun onStreamControl(control: ControlMessage.StreamControl) {
         if (control.maxWidth != null && control.maxHeight != null) {
             val requestedMax = maxOf(control.maxWidth, control.maxHeight)
             targetMaxDimension.set(((requestedMax * 3) / 4).coerceIn(540, 960))
+        }
+        control.preferFastUiMirror?.let { preferFast ->
+            setFastUiMirror(preferFast)
         }
         if (control.requestKeyframe && shouldRun()) {
             refreshSignals.trySend(Unit)
@@ -253,7 +303,8 @@ class AccessibilityScreenMirror(
         if (!shouldRun()) return
         val now = System.currentTimeMillis()
         val prev = lastNotifyAtMs.get()
-        if (now - prev >= 35L && lastNotifyAtMs.compareAndSet(prev, now)) {
+        val minGapMs = if (fastUiMirrorMode.get()) 16L else 35L
+        if (now - prev >= minGapMs && lastNotifyAtMs.compareAndSet(prev, now)) {
             refreshSignals.trySend(Unit)
         }
     }
@@ -262,7 +313,7 @@ class AccessibilityScreenMirror(
         if (!shouldRun()) return
         postInputRefreshJob?.cancel()
         postInputRefreshJob = scope.launch {
-            delay(45L)
+            delay(if (fastUiMirrorMode.get()) 18L else 45L)
             if (shouldRun()) {
                 refreshSignals.trySend(Unit)
             }
@@ -290,13 +341,15 @@ class AccessibilityScreenMirror(
     private suspend fun runMirrorLoop() {
         while (scope.isActive && shouldRun()) {
             val cycleStartMs = System.currentTimeMillis()
+            val fastUiOnly = fastUiMirrorMode.get()
             if (captureInFlight.compareAndSet(false, true)) {
                 try {
                     val outcome = withTimeoutOrNull(2_000L) {
                         suspendCancellableCoroutine<AccessibilityCaptureOutcome> { cont ->
-                            AccessibilityBridge.captureScreenFrame(
-                                maxDimension = targetMaxDimension.get(),
-                                executor = captureExecutor,
+                            captureProvider(
+                                targetMaxDimension.get(),
+                                fastUiOnly,
+                                captureExecutor,
                             ) { result ->
                                 if (cont.isActive) cont.resume(result)
                             }
@@ -306,13 +359,23 @@ class AccessibilityScreenMirror(
                     when (outcome) {
                         is AccessibilityCaptureOutcome.Frame -> {
                             val frame = outcome.packet
+                            val minTargetInterval = if (fastUiOnly) 16L else 33L
                             val currentInterval = adaptiveIntervalMs.get()
-                            if (currentInterval > 33L) {
-                                adaptiveIntervalMs.set((currentInterval - 15L).coerceAtLeast(33L))
+                            if (currentInterval > minTargetInterval) {
+                                adaptiveIntervalMs.set((currentInterval - 15L).coerceAtLeast(minTargetInterval))
                             }
-                            if (frame.width != lastReportedW || frame.height != lastReportedH) {
+                            if (frame.width != lastReportedW ||
+                                frame.height != lastReportedH ||
+                                outcome.sourceKind != lastReportedSource
+                            ) {
                                 lastReportedW = frame.width
                                 lastReportedH = frame.height
+                                lastReportedSource = outcome.sourceKind
+                                val statusMessage = if (outcome.sourceKind == "fastUiMirror") {
+                                    "Fast UI Mirror (30–60 FPS · No Cast)"
+                                } else {
+                                    "Accessibility Screen Mirror"
+                                }
                                 onStreamStatus(
                                     ControlMessage.StreamStatus(
                                         active = true,
@@ -320,18 +383,18 @@ class AccessibilityScreenMirror(
                                         height = frame.height,
                                         rotation = frame.rotation,
                                         bitrateBps = 4_000_000,
-                                        message = "Accessibility Screen Mirror",
+                                        message = statusMessage,
                                     ),
                                 )
                             }
                             onVideoFrame(frame)
                         }
                         AccessibilityCaptureOutcome.Throttled -> {
-                            val nextInterval = (adaptiveIntervalMs.get() + 20L).coerceAtMost(340L)
+                            val nextInterval = (adaptiveIntervalMs.get() + 8L).coerceAtMost(60L)
                             adaptiveIntervalMs.set(nextInterval)
                         }
                         AccessibilityCaptureOutcome.Unavailable -> {
-                            val nextInterval = (adaptiveIntervalMs.get() + 40L).coerceAtMost(500L)
+                            val nextInterval = (adaptiveIntervalMs.get() + 30L).coerceAtMost(250L)
                             adaptiveIntervalMs.set(nextInterval)
                         }
                     }

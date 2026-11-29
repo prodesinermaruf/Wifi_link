@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +76,8 @@ class WiFiLinkServer(
     private val pendingDecisions = ConcurrentHashMap<String, CompletableDeferred<TrustDuration?>>()
     private val pendingJpegFrame = AtomicReference<VideoFramePacket?>(null)
     private val jpegSendScheduled = AtomicBoolean(false)
+    private val h264Queue = Channel<VideoFramePacket>(capacity = 120)
+    private val h264DrainStarted = AtomicBoolean(false)
 
     @Volatile
     private var autoAcceptSameLanPeers: Boolean = false
@@ -188,6 +191,19 @@ class WiFiLinkServer(
         _pendingPairing.value = null
     }
 
+    private fun ensureH264DrainLoop() {
+        if (h264DrainStarted.compareAndSet(false, true)) {
+            scope.launch {
+                for (pkt in h264Queue) {
+                    val out = currentClientOutput ?: continue
+                    writeMutex.withLock {
+                        runCatching { WireCodec.writeVideoFrame(out, pkt) }
+                    }
+                }
+            }
+        }
+    }
+
     fun sendVideoFrame(frame: VideoFramePacket) {
         if ((frame.flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0) {
             if (currentClientOutput == null) return
@@ -213,11 +229,12 @@ class WiFiLinkServer(
             }
             return
         }
-        val out = currentClientOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeVideoFrame(out, frame) }
-            }
+        if (currentClientOutput == null) return
+        ensureH264DrainLoop()
+        if (!h264Queue.trySend(frame).isSuccess) {
+            // Drain oldest frame only if network is backed up beyond 2s (120 frames)
+            h264Queue.tryReceive()
+            h264Queue.trySend(frame)
         }
     }
 
@@ -662,6 +679,9 @@ class WiFiLinkServer(
             if (currentClientSocket == socket) {
                 onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
                 pendingJpegFrame.set(null)
+                while (h264Queue.tryReceive().isSuccess) {
+                    // clear stale queued frames on disconnect
+                }
                 currentClientOutput = null
                 currentClientSocket = null
                 _activeClient.value = null

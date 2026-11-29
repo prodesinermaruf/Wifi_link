@@ -186,13 +186,9 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     private val _localInstalledApps = MutableStateFlow<List<InstalledAppSummary>>(emptyList())
     val localInstalledApps: StateFlow<List<InstalledAppSummary>> = _localInstalledApps.asStateFlow()
 
-    private val _identityChangeWarning = MutableStateFlow<String?>(null)
-    val identityChangeWarning: StateFlow<String?> = _identityChangeWarning.asStateFlow()
+    val identityChangeWarning: StateFlow<String?> = container.identityChangeWarning
 
     private val _remoteWorkspaceActive = MutableStateFlow(false)
-    private val manuallyDisconnectedPeerIds = mutableSetOf<String>()
-    private var lastAutoReconnectAttemptPeerId: String? = null
-    private var lastAutoReconnectAttemptMs: Long = 0L
 
     val hostDiscoverable: StateFlow<Boolean> = container.hostDiscoverable
 
@@ -240,6 +236,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         container.lanNetworkMonitor.start()
         viewModelScope.launch {
             container.authRepository.restorePersistedSession()
+            container.tryAutoGrantAdminPermissions()
             container.permissionStatusMonitor.recheckPermissions()
             val id = container.preferencesRepository.getOrCreateIdentity()
             container.cachedPeerId = id.peerId
@@ -282,7 +279,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
-        // Auto-start Host Mode whenever all required permissions are granted (no target account required),
+        // Auto-start Host Mode whenever Wi-Fi/LAN is active (does NOT block on Camera/Mic or UI),
         // and auto-start Controller mDNS/UDP discovery when signed into an Advanced Account.
         viewModelScope.launch {
             combine(
@@ -290,24 +287,9 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                 preferences,
                 networkReadiness,
                 _identity,
-                permissionSummary,
-            ) { values ->
-                val user = values[0] as AuthenticatedUser?
-                val prefs = values[1] as AppPreferences
-                val net = values[2] as NetworkReadiness
-                val id = values[3] as DeviceCryptoIdentity?
-                val perms = values[4] as PermissionSetupSummary
-                Quint(user, prefs, net, id, perms)
-            }.collect { (user, prefs, net, id, perms) ->
-                if (!perms.allRequiredPermissionsGranted) {
-                    container.server.setAutoAcceptSameLan(false)
-                    if (hostDiscoverable.value || isDiscovering.value) {
-                        stopAllRemoteControlSessions("Required permissions inactive")
-                    }
-                    return@collect
-                }
-
-                // Target Host Mode: requires all permissions + Wi-Fi/Hotspot; does NOT require an account on target device
+            ) { user, prefs, net, id ->
+                Quad(user, prefs, net, id)
+            }.collect { (user, prefs, net, id) ->
                 container.server.setAutoAcceptSameLan(prefs.autoConnectSameLan)
                 if (net.isWifiOrLanConnected && prefs.autoStartHostOnAdvancedLogin && id != null && !hostDiscoverable.value) {
                     toggleHostDiscoverable(true)
@@ -329,112 +311,19 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
             networkReadiness.collect { readiness ->
                 val nowWifi = readiness.isWifiOrLanConnected
                 if (!previousWifi && nowWifi) {
-                    val refreshed = container.permissionStatusMonitor.recheckPermissions()
-                    if (refreshed.allRequiredPermissionsGranted) {
-                        if (preferences.value.autoStartHostOnAdvancedLogin && _identity.value != null && !hostDiscoverable.value) {
-                            toggleHostDiscoverable(true)
-                        }
-                        if (isAdvancedAuthorized()) {
-                            container.nsdDiscoveryManager.startDiscovery()
-                            val currentConn = connectionState.value
-                            if (currentConn is ConnectionState.Error && currentConn.recoverable) {
-                                reconnectNow()
-                            }
+                    container.permissionStatusMonitor.recheckPermissions()
+                    if (preferences.value.autoStartHostOnAdvancedLogin && _identity.value != null && !hostDiscoverable.value) {
+                        toggleHostDiscoverable(true)
+                    }
+                    if (isAdvancedAuthorized()) {
+                        container.nsdDiscoveryManager.startDiscovery()
+                        val currentConn = connectionState.value
+                        if (currentConn is ConnectionState.Error && currentConn.recoverable) {
+                            reconnectNow()
                         }
                     }
                 }
                 previousWifi = nowWifi
-            }
-        }
-        // Same Wi-Fi / Hotspot Auto-Connect & Auto-Reconnect for Advanced Accounts (no manual connect required)
-        viewModelScope.launch {
-            combine(
-                currentUser,
-                preferences,
-                networkReadiness,
-                container.nsdDiscoveryManager.peers,
-                trustedPeers,
-                connectionState,
-                permissionSummary,
-            ) { values ->
-                val user = values[0] as AuthenticatedUser?
-                val prefs = values[1] as AppPreferences
-                val net = values[2] as NetworkReadiness
-                @Suppress("UNCHECKED_CAST")
-                val livePeers = values[3] as List<DiscoveredPeer>
-                @Suppress("UNCHECKED_CAST")
-                val stored = values[4] as List<TrustedPeerEntity>
-                val conn = values[5] as ConnectionState
-                val perms = values[6] as PermissionSetupSummary
-
-                if (user?.canAccessRemoteControl != true || !net.isWifiOrLanConnected || !perms.allRequiredPermissionsGranted) {
-                    return@combine null
-                }
-
-                // Check for identity/fingerprint changes on any known peer
-                val storedById = stored.associateBy { it.peerId }
-                val changedPeer = livePeers.firstOrNull { peer ->
-                    val saved = storedById[peer.peerId]
-                    saved != null && !saved.isRevoked &&
-                        peer.fingerprint.isNotBlank() &&
-                        !saved.fingerprint.equals(peer.fingerprint, ignoreCase = true)
-                }
-                if (changedPeer != null) {
-                    _identityChangeWarning.value =
-                        "Security alert: ${changedPeer.deviceName}'s TLS certificate fingerprint changed. Manual re-verification required."
-                }
-
-                if (!prefs.autoReconnectTrusted || !prefs.autoConnectSameLan || conn !is ConnectionState.Idle) {
-                    return@combine null
-                }
-
-                // Prefer already-trusted active peers first, then any same-LAN/hotspot WiFiLink peer not explicitly disconnected/revoked
-                val trustedLive = livePeers.firstOrNull { peer ->
-                    val saved = storedById[peer.peerId] ?: return@firstOrNull false
-                    peer.peerId !in manuallyDisconnectedPeerIds &&
-                        saved.fingerprint.equals(peer.fingerprint, ignoreCase = true) &&
-                        container.trustedPeerRepository.evaluateTrustStatus(saved) == TrustStatus.TRUSTED_ACTIVE
-                }
-                if (trustedLive != null) {
-                    return@combine AutoConnectTarget.Live(trustedLive)
-                }
-
-                val anyLanPeer = livePeers.firstOrNull { peer ->
-                    val saved = storedById[peer.peerId]
-                    val isExplicitlyRevoked = saved?.isRevoked == true &&
-                        saved.fingerprint.equals(peer.fingerprint, ignoreCase = true)
-                    peer.peerId !in manuallyDisconnectedPeerIds && !isExplicitlyRevoked
-                }
-                if (anyLanPeer != null) {
-                    return@combine AutoConnectTarget.Live(anyLanPeer)
-                }
-
-                val savedFallback = stored.firstOrNull { saved ->
-                    saved.peerId !in manuallyDisconnectedPeerIds &&
-                        container.trustedPeerRepository.evaluateTrustStatus(saved) == TrustStatus.TRUSTED_ACTIVE &&
-                        saved.lastHost.isNotBlank() &&
-                        saved.lastPort in 1..65535
-                }
-                savedFallback?.let { AutoConnectTarget.Saved(it) }
-            }.collect { candidate ->
-                if (candidate != null) {
-                    val peerId = when (candidate) {
-                        is AutoConnectTarget.Live -> candidate.peer.peerId
-                        is AutoConnectTarget.Saved -> candidate.entity.peerId
-                    }
-                    val now = System.currentTimeMillis()
-                    val cooldown = if (candidate is AutoConnectTarget.Live) 8_000L else 15_000L
-                    val recentlyTried = lastAutoReconnectAttemptPeerId == peerId &&
-                        (now - lastAutoReconnectAttemptMs) < cooldown
-                    if (!recentlyTried) {
-                        lastAutoReconnectAttemptPeerId = peerId
-                        lastAutoReconnectAttemptMs = now
-                        when (candidate) {
-                            is AutoConnectTarget.Live -> connectToPeer(candidate.peer)
-                            is AutoConnectTarget.Saved -> connectToTrustedPeer(candidate.entity)
-                        }
-                    }
-                }
             }
         }
         // Poll UsageStats fallback every 1.5s while Host has an active controller connected & refresh battery
@@ -458,17 +347,13 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
-
-    private sealed interface AutoConnectTarget {
-        data class Live(val peer: DiscoveredPeer) : AutoConnectTarget
-        data class Saved(val entity: TrustedPeerEntity) : AutoConnectTarget
-    }
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     // region Permission Setup & Monitoring
 
     fun recheckPermissions() {
         viewModelScope.launch {
+            container.tryAutoGrantAdminPermissions()
             container.permissionStatusMonitor.recheckPermissions()
         }
     }
@@ -494,7 +379,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearIdentityChangeWarning() {
-        _identityChangeWarning.value = null
+        container.clearIdentityChangeWarning()
     }
 
     fun setRemoteWorkspaceActive(active: Boolean) {
@@ -671,7 +556,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun logout() {
         _remoteWorkspaceActive.value = false
-        manuallyDisconnectedPeerIds.clear()
+        container.clearManualDisconnects()
         stopControllerSessionsOnly("Signed out of account")
         viewModelScope.launch {
             container.authRepository.logout()
@@ -715,61 +600,19 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun connectToPeer(peer: DiscoveredPeer) {
         if (!isAdvancedAuthorized()) return
-        manuallyDisconnectedPeerIds.remove(peer.peerId)
-        val id = _identity.value ?: return
-        val prefs = preferences.value
-        val plat = container.lanNetworkMonitor.detectLocalPlatform()
-        container.client.connect(
-            identity = id,
-            localDeviceName = prefs.deviceName,
-            localPlatform = plat,
-            qualityPreset = prefs.streamQualityPreset,
-            target = WiFiLinkClient.TargetSpec(
-                peerId = peer.peerId,
-                peerName = peer.deviceName,
-                platform = peer.platform,
-                host = peer.host,
-                port = peer.port,
-                expectedFingerprint = peer.fingerprint.takeIf { it.isNotBlank() },
-                pinCode = null,
-                trustDuration = prefs.defaultTrustDuration,
-            ),
-        )
+        container.connectToPeer(peer)
     }
 
     fun connectToTrustedPeer(entity: TrustedPeerEntity) {
         if (!isAdvancedAuthorized()) return
-        manuallyDisconnectedPeerIds.remove(entity.peerId)
-        val id = _identity.value ?: return
-        val prefs = preferences.value
-        val plat = container.lanNetworkMonitor.detectLocalPlatform()
         val liveMatch = discoveredPeers.value.firstOrNull { it.peerId == entity.peerId }
-        val targetHost = liveMatch?.host ?: entity.lastHost
-        val targetPort = liveMatch?.port ?: entity.lastPort
-        val peerPlat = runCatching { DevicePlatform.valueOf(entity.platform) }
-            .getOrDefault(DevicePlatform.ANDROID_PHONE)
-        container.client.connect(
-            identity = id,
-            localDeviceName = prefs.deviceName,
-            localPlatform = plat,
-            qualityPreset = prefs.streamQualityPreset,
-            target = WiFiLinkClient.TargetSpec(
-                peerId = entity.peerId,
-                peerName = entity.deviceName,
-                platform = peerPlat,
-                host = targetHost,
-                port = targetPort,
-                expectedFingerprint = entity.fingerprint,
-                pinCode = null,
-                trustDuration = prefs.defaultTrustDuration,
-            ),
-        )
+        container.connectToTrustedPeer(entity, liveMatch)
     }
 
     fun connectFromQr(rawQr: String, trustDuration: TrustDuration): Boolean {
         if (!isAdvancedAuthorized()) return false
         val payload = PairingQrPayload.parse(rawQr) ?: return false
-        manuallyDisconnectedPeerIds.remove(payload.peerId)
+        container.markPeerConnectedManually(payload.peerId)
         val id = _identity.value ?: return false
         val prefs = preferences.value
         val plat = container.lanNetworkMonitor.detectLocalPlatform()
@@ -840,14 +683,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun disconnectController() {
-        val currentState = connectionState.value
-        if (currentState is ConnectionState.Connected) {
-            manuallyDisconnectedPeerIds.add(currentState.metrics.peerId)
-        } else if (currentState is ConnectionState.PairingRequired) {
-            manuallyDisconnectedPeerIds.add(currentState.peerId)
-        }
-        container.remoteAudioEngine.resetRemoteSession()
-        container.client.disconnect()
+        container.disconnectController()
     }
 
     fun sendRemoteInput(command: ControlMessage) {
@@ -861,7 +697,6 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleHostDiscoverable(enable: Boolean) {
         if (enable) {
-            if (!permissionSummary.value.allRequiredPermissionsGranted) return
             val id = _identity.value
             val prefs = preferences.value
             container.setHostDiscoverable(enable = true, identity = id, prefsOverride = prefs)
@@ -1254,7 +1089,9 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     // endregion
 
     override fun onCleared() {
-        container.nsdDiscoveryManager.stopDiscovery()
+        if (container.authRepository.currentUser.value?.canAccessRemoteControl != true) {
+            container.nsdDiscoveryManager.stopDiscovery()
+        }
         super.onCleared()
     }
 }

@@ -169,6 +169,7 @@ fun RemoteViewerScreen(
 
     var snapshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var isMirrorMode by remember { mutableStateOf(false) }
+    var fastUiMirrorEnabled by remember { mutableStateOf(false) }
     val jpegFrameChannel = remember(client) { Channel<VideoFramePacket>(Channel.CONFLATED) }
 
     val decoder = remember {
@@ -461,10 +462,10 @@ fun RemoteViewerScreen(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 when (connectionState) {
                     is ConnectionState.Connected -> {
@@ -475,7 +476,61 @@ fun RemoteViewerScreen(
                             containerColor = Color(0xCC0B1117),
                             icon = Icons.Filled.Lock,
                         )
-                        if (!m.isScreenReceiving && snapshotBitmap == null) {
+                        if (isMirrorMode && !isViewOnly) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        val next = !fastUiMirrorEnabled
+                                        fastUiMirrorEnabled = next
+                                        onSendInput(
+                                            ControlMessage.StreamControl(
+                                                requestKeyframe = true,
+                                                preferFastUiMirror = next,
+                                            ),
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    color = if (fastUiMirrorEnabled) Color(0xCC164E63) else Color(0xCC0B1117),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (fastUiMirrorEnabled) Color(0xFF22D3EE) else Color(0xFF475569),
+                                    ),
+                                    modifier = Modifier.testTag("viewer_fast_ui_toggle_button"),
+                                ) {
+                                    Text(
+                                        text = if (fastUiMirrorEnabled) "Fast UI 60 FPS: ON" else "30–60 FPS UI (No Cast)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (fastUiMirrorEnabled) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                                Surface(
+                                    onClick = {
+                                        onSendInput(
+                                            ControlMessage.StreamControl(
+                                                requestKeyframe = true,
+                                                targetBitrateBps = 6_000_000,
+                                                requestHighFpsCapture = true,
+                                            ),
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    color = Color(0xCC0F293A),
+                                    border = BorderStroke(1.dp, Color(0xFF22D3EE)),
+                                    modifier = Modifier.testTag("viewer_boost_fps_button"),
+                                ) {
+                                    Text(
+                                        text = "Boost 60 FPS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color(0xFF22D3EE),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        } else if (!m.isScreenReceiving && snapshotBitmap == null) {
                             StatusBadge(
                                 text = "Waiting for Screen…",
                                 textColor = statusColors.warning,

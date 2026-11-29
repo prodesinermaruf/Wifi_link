@@ -2,6 +2,7 @@ package com.example.controller
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.view.Surface
 import com.example.core.model.VideoFramePacket
 import java.util.concurrent.LinkedBlockingQueue
@@ -88,6 +89,9 @@ class MediaCodecVideoDecoder(
                 }
 
                 var outIndex = runCatching { codec.dequeueOutputBuffer(bufferInfo, 0L) }.getOrElse { -1 }
+                if (outIndex < 0 && frameQueue.isEmpty()) {
+                    outIndex = runCatching { codec.dequeueOutputBuffer(bufferInfo, 2_000L) }.getOrElse { -1 }
+                }
                 while (outIndex >= 0) {
                     codec.releaseOutputBuffer(outIndex, true)
                     outIndex = runCatching { codec.dequeueOutputBuffer(bufferInfo, 0L) }.getOrElse { -1 }
@@ -106,7 +110,12 @@ class MediaCodecVideoDecoder(
         configuredHeight = height
         onResolutionChanged(width, height)
 
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
+        }
         val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.configure(format, surface, null, 0)
         codec.start()

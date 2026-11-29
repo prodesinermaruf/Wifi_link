@@ -9,4 +9,6 @@
     <string name="host_notification_action_stop">Emergency Stop</string>
     <string name="speed_dashboard_title">Internet Speed Monitor</string>
     <string name="local_account_disclosure">Accounts are stored strictly on this device with PBKDF2-HMAC-SHA256 password hashing and Android Keystore session encryption.</string>
+    <string name="device_admin_label">WiFiLink Device Management</string>
+    <string name="device_admin_description">Allows provisioned managed devices to auto-grant required WiFiLink runtime permissions and stay active in the background.</string>
 </resources>

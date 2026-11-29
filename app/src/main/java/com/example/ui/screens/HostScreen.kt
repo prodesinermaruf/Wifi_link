@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -609,18 +610,18 @@ private fun PermissionGatesCard(
                 onAction = null,
             )
 
-            // Gate 2: Screen Viewing via Accessibility (Screen Capture Permission Off)
+            // Gate 2: High-FPS Screen Sharing (30–60 FPS H.264) or Accessibility Fallback
             GateRow(
                 icon = Icons.Filled.Cast,
-                title = "2. Screen Mirroring (Capture Permission Off)",
+                title = if (isSharingScreen) "2. High-FPS Screen Stream (30–60 FPS)" else "2. Screen Mirroring",
                 subtitle = when {
-                    isSharingScreen -> "Optional MediaProjection session active (visible notification shown)"
-                    isAccessibilityEnabled -> "Accessibility Screen Mirroring active automatically — no Screen Capture popup needed"
-                    else -> "Screen Capture permission is off. Enable Accessibility below to view screen and control"
+                    isSharingScreen -> "Hardware 30–60 FPS H.264 MediaProjection active"
+                    isAccessibilityEnabled -> "Accessibility Mirror (~1 FPS Android OS cap) — tap Enable 60 FPS for 30–60 FPS hardware capture"
+                    else -> "Accessibility off & capture off. Enable Accessibility or tap Enable 60 FPS"
                 },
                 isReady = isSharingScreen || isAccessibilityEnabled,
-                actionLabel = if (isSharingScreen) "Pause Share" else null,
-                onAction = if (isSharingScreen) onStopScreenSharing else null,
+                actionLabel = if (isSharingScreen) "Pause Share" else "Enable 60 FPS",
+                onAction = if (isSharingScreen) onStopScreenSharing else onRequestScreenCapture,
                 buttonTestTag = "screen_share_toggle_button",
             )
 
@@ -667,6 +668,37 @@ private fun PermissionGatesCard(
                 actionLabel = if (isAudioPermissionGranted) null else "Grant Audio",
                 onAction = if (isAudioPermissionGranted) null else onRequestAudioPermission,
                 buttonTestTag = "audio_permission_setup_button",
+            )
+
+            // Gate 6: Background Battery Optimization
+            val context = LocalContext.current
+            val isUnrestrictedBattery = remember(context) {
+                runCatching {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                }.getOrDefault(true)
+            }
+            GateRow(
+                icon = Icons.Filled.Refresh,
+                title = "6. Always-On Background Running",
+                subtitle = if (isUnrestrictedBattery) {
+                    "Unrestricted battery active — Host, discovery & remote control stay live in background"
+                } else {
+                    "Set Battery to Unrestricted in Android Settings so background streaming & connections never sleep"
+                },
+                isReady = isUnrestrictedBattery,
+                actionLabel = if (isUnrestrictedBattery) "Verified" else "Unrestrict",
+                onAction = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            },
+                        )
+                    }
+                },
+                buttonTestTag = "battery_optimization_button",
             )
         }
     }
