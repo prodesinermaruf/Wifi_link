@@ -908,4 +908,36 @@ class PermissionAndAppDetectionTest {
         assertFalse(app.container.hasBackgroundHostRequirements(netOffline, prefsAuto))
         assertFalse(app.container.tryAutoGrantAdminPermissions()) // Not device owner in unit test environment
     }
+
+    @Test
+    fun `device admin intent targets WiFiLinkDeviceAdminReceiver and inspector detects active admin`() = runBlocking {
+        assertFalse(WiFiLinkPermissionKind.DEVICE_ADMIN.isRequiredToOpenApp)
+        assertFalse(WiFiLinkPermissionKind.DEVICE_ADMIN.isSessionBased)
+
+        val intent = com.example.ui.components.createAddDeviceAdminIntent(context)
+        assertEquals(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN, intent.action)
+        val expectedComponent = android.content.ComponentName(
+            context,
+            com.example.host.WiFiLinkDeviceAdminReceiver::class.java,
+        )
+        @Suppress("DEPRECATION")
+        val targetAdmin = intent.getParcelableExtra<android.content.ComponentName>(
+            android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+        )
+        assertEquals(expectedComponent, targetAdmin)
+
+        val inspector = com.example.core.permissions.AndroidPermissionSystemInspector(context)
+        val monitor = PermissionStatusMonitor(prefs, inspector)
+        assertFalse(inspector.isGranted(WiFiLinkPermissionKind.DEVICE_ADMIN))
+
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+        org.robolectric.Shadows.shadowOf(dpm).setActiveAdmin(expectedComponent)
+
+        val grantedSummary = monitor.recheckPermissions()
+        assertEquals(
+            PermissionGrantStatus.GRANTED,
+            grantedSummary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.status,
+        )
+        assertTrue(com.example.ui.components.isDeviceAdminActive(context))
+    }
 }

@@ -128,6 +128,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.components.TrustStatusBadge
 import com.example.ui.components.WiFiLinkBrandWavesIcon
 import com.example.ui.components.createEntireScreenCaptureIntent
+import com.example.ui.components.launchDeviceAdminActivation
 import com.example.ui.components.launchPermissionRequest
 import com.example.ui.components.platformIcon
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -1537,6 +1538,11 @@ private fun PermissionsManagementSubScreen(
         }
         onRecheckPermissions()
     }
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -1601,6 +1607,11 @@ private fun PermissionsManagementSubScreen(
                                 val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                                 if (mpm != null) {
                                     mediaProjectionLauncher.launch(createEntireScreenCaptureIntent(mpm))
+                                }
+                            },
+                            requestDeviceAdmin = {
+                                launchDeviceAdminActivation(context) { intent ->
+                                    deviceAdminLauncher.launch(intent)
                                 }
                             },
                         )

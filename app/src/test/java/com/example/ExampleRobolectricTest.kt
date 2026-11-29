@@ -461,4 +461,26 @@ class ExampleRobolectricTest {
         }
         composeRule.onNodeWithTag("nav_host").assertDoesNotExist()
     }
+
+    @Test
+    fun `clicking give administrator permission launches system device admin prompt`() {
+        val app = ApplicationProvider.getApplicationContext<WiFiLinkApplication>()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("speed_dashboard_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("speed_dashboard_list")
+            .performScrollToNode(hasTestTag("activate_device_admin_button"))
+        composeRule.onNodeWithTag("activate_device_admin_button").performClick()
+        composeRule.waitForIdle()
+
+        val started = Shadows.shadowOf(composeRule.activity).nextStartedActivity
+        assertEquals(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN, started?.action)
+        @Suppress("DEPRECATION")
+        val component = started?.getParcelableExtra<ComponentName>(
+            android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+        )
+        assertEquals(
+            ComponentName(app, com.example.host.WiFiLinkDeviceAdminReceiver::class.java),
+            component,
+        )
+    }
 }

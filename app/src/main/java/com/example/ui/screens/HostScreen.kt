@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
@@ -80,6 +81,8 @@ import com.example.ui.components.DetectedAppPanel
 import com.example.ui.components.IncomingPairingApprovalDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.createEntireScreenCaptureIntent
+import com.example.ui.components.launchDeviceAdminActivation
+import com.example.ui.components.openDeviceAdminSettings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalStatusColors
 
@@ -100,6 +103,7 @@ fun HostScreen(
     hasUsageAccess: Boolean,
     isAudioPermissionGranted: Boolean = false,
     isStreamingAudio: Boolean = false,
+    isDeviceAdminActive: Boolean = false,
     localActiveApp: ActiveAppInfo?,
     defaultTrustDuration: TrustDuration,
     isExpandedWidth: Boolean,
@@ -134,6 +138,12 @@ fun HostScreen(
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        onPermissionsChanged()
+    }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
     ) { _ ->
         onPermissionsChanged()
     }
@@ -263,6 +273,7 @@ fun HostScreen(
                                 hasUsageAccess = hasUsageAccess,
                                 isAudioPermissionGranted = isAudioPermissionGranted,
                                 isStreamingAudio = isStreamingAudio,
+                                isDeviceAdminActive = isDeviceAdminActive,
                                 onRequestScreenCapture = { requestScreenCaptureConsent() },
                                 onStopScreenSharing = onStopScreenSharing,
                                 onOpenAccessibility = { showAccessibilityDisclosure = true },
@@ -275,6 +286,14 @@ fun HostScreen(
                                 },
                                 onRequestAudioPermission = {
                                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                onRequestDeviceAdmin = {
+                                    launchDeviceAdminActivation(context) { intent ->
+                                        deviceAdminLauncher.launch(intent)
+                                    }
+                                },
+                                onManageDeviceAdmin = {
+                                    openDeviceAdminSettings(context)
                                 },
                             )
                         }
@@ -303,6 +322,7 @@ fun HostScreen(
                         hasUsageAccess = hasUsageAccess,
                         isAudioPermissionGranted = isAudioPermissionGranted,
                         isStreamingAudio = isStreamingAudio,
+                        isDeviceAdminActive = isDeviceAdminActive,
                         onRequestScreenCapture = { requestScreenCaptureConsent() },
                         onStopScreenSharing = onStopScreenSharing,
                         onOpenAccessibility = { showAccessibilityDisclosure = true },
@@ -315,6 +335,14 @@ fun HostScreen(
                         },
                         onRequestAudioPermission = {
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onRequestDeviceAdmin = {
+                            launchDeviceAdminActivation(context) { intent ->
+                                deviceAdminLauncher.launch(intent)
+                            }
+                        },
+                        onManageDeviceAdmin = {
+                            openDeviceAdminSettings(context)
                         },
                     )
                 }
@@ -569,11 +597,14 @@ private fun PermissionGatesCard(
     hasUsageAccess: Boolean,
     isAudioPermissionGranted: Boolean,
     isStreamingAudio: Boolean,
+    isDeviceAdminActive: Boolean,
     onRequestScreenCapture: () -> Unit,
     onStopScreenSharing: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenUsageAccess: () -> Unit,
     onRequestAudioPermission: () -> Unit,
+    onRequestDeviceAdmin: () -> Unit,
+    onManageDeviceAdmin: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
@@ -699,6 +730,21 @@ private fun PermissionGatesCard(
                     }
                 },
                 buttonTestTag = "battery_optimization_button",
+            )
+
+            // Gate 7: Device Administrator
+            GateRow(
+                icon = Icons.Filled.AdminPanelSettings,
+                title = "7. Device Administrator",
+                subtitle = if (isDeviceAdminActive) {
+                    "Active — WiFiLink is registered as a Device Administrator"
+                } else {
+                    "Activate Android Device Administrator directly from WiFiLink"
+                },
+                isReady = isDeviceAdminActive,
+                actionLabel = if (isDeviceAdminActive) "Manage" else "Activate",
+                onAction = if (isDeviceAdminActive) onManageDeviceAdmin else onRequestDeviceAdmin,
+                buttonTestTag = "host_device_admin_button",
             )
         }
     }

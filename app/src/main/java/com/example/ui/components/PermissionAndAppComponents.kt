@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.Manifest
 import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -38,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cast
@@ -78,12 +81,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.model.ActiveAppInfo
 import com.example.core.model.AppControlSupport
 import com.example.core.model.ManagedPermissionState
 import com.example.core.model.PermissionGrantStatus
 import com.example.core.model.PermissionSetupSummary
 import com.example.core.model.WiFiLinkPermissionKind
+import com.example.host.WiFiLinkDeviceAdminReceiver
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalStatusColors
 import com.example.ui.theme.RemoteCyanGlow
@@ -102,6 +107,65 @@ fun permissionIcon(kind: WiFiLinkPermissionKind): ImageVector = when (kind) {
     WiFiLinkPermissionKind.USAGE_STATS -> Icons.Filled.QueryStats
     WiFiLinkPermissionKind.ACCESSIBILITY -> Icons.Filled.TouchApp
     WiFiLinkPermissionKind.SCREEN_CAPTURE -> Icons.Filled.Cast
+    WiFiLinkPermissionKind.DEVICE_ADMIN -> Icons.Filled.AdminPanelSettings
+}
+
+fun isDeviceAdminActive(context: Context): Boolean {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+    val admin = ComponentName(context, WiFiLinkDeviceAdminReceiver::class.java)
+    return runCatching {
+        dpm.isAdminActive(admin) ||
+            dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName)
+    }.getOrDefault(false)
+}
+
+fun isDeviceOrProfileOwner(context: Context): Boolean {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+    return runCatching {
+        dpm.isDeviceOwnerApp(context.packageName) || dpm.isProfileOwnerApp(context.packageName)
+    }.getOrDefault(false)
+}
+
+fun createAddDeviceAdminIntent(context: Context): Intent {
+    val adminComponent = ComponentName(context, WiFiLinkDeviceAdminReceiver::class.java)
+    return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+        putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+        putExtra(
+            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+            context.getString(R.string.device_admin_description),
+        )
+    }
+}
+
+fun openDeviceAdminSettings(context: Context) {
+    val deviceAdminSettings = Intent("android.settings.DEVICE_ADMIN_SETTINGS").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val securitySettings = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(deviceAdminSettings) }
+        .onFailure { runCatching { context.startActivity(securitySettings) } }
+}
+
+fun launchDeviceAdminActivation(
+    context: Context,
+    launchForResult: ((Intent) -> Unit)? = null,
+) {
+    val intent = createAddDeviceAdminIntent(context)
+    val launched = runCatching {
+        if (launchForResult != null) {
+            launchForResult(intent)
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+        true
+    }.getOrDefault(false)
+    if (!launched) {
+        openDeviceAdminSettings(context)
+    }
 }
 
 fun createEntireScreenCaptureIntent(mediaProjectionManager: MediaProjectionManager): Intent =
@@ -120,6 +184,7 @@ fun launchPermissionRequest(
     requestCameraPermission: () -> Unit,
     requestAudioPermission: () -> Unit = {},
     requestScreenCapturePermission: () -> Unit = {},
+    requestDeviceAdmin: () -> Unit = { launchDeviceAdminActivation(context) },
 ) {
     when (kind) {
         WiFiLinkPermissionKind.NOTIFICATIONS -> {
@@ -148,6 +213,124 @@ fun launchPermissionRequest(
             )
         }
         WiFiLinkPermissionKind.SCREEN_CAPTURE -> requestScreenCapturePermission()
+        WiFiLinkPermissionKind.DEVICE_ADMIN -> requestDeviceAdmin()
+    }
+}
+
+@Composable
+fun DeviceAdminActivationCard(
+    isDeviceAdminActive: Boolean,
+    onRecheckPermissions: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val statusColors = LocalStatusColors.current
+    val isOwner = remember(isDeviceAdminActive) { isDeviceOrProfileOwner(context) }
+    val adminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDeviceAdminActive) {
+                statusColors.healthy.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            },
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("device_admin_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (isDeviceAdminActive) Icons.Filled.VerifiedUser else Icons.Filled.AdminPanelSettings,
+                    contentDescription = "Device Administrator",
+                    tint = if (isDeviceAdminActive) statusColors.healthy else MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Device Administrator Permission",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = when {
+                            isOwner -> "Device Owner & Administrator active"
+                            isDeviceAdminActive -> "Device Administrator is active"
+                            else -> "Tap below to activate Device Admin on this device"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDeviceAdminActive) statusColors.healthy else MaterialTheme.colorScheme.primary,
+                    )
+                }
+                StatusBadge(
+                    text = if (isDeviceAdminActive) "Active" else "Off",
+                    textColor = if (isDeviceAdminActive) statusColors.healthy else statusColors.warning,
+                    containerColor = if (isDeviceAdminActive) statusColors.healthyContainer else statusColors.warningContainer,
+                )
+            }
+
+            Text(
+                text = if (isDeviceAdminActive && !isOwner) {
+                    "Device Administrator is enabled for WiFiLink. Silent auto-granting of runtime permissions also requires Device Owner provisioning on managed devices."
+                } else {
+                    "Use this app to grant Android Device Administrator permission directly so WiFiLink stays protected in the background."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isDeviceAdminActive) {
+                    OutlinedButton(
+                        onClick = { openDeviceAdminSettings(context) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("manage_device_admin_button"),
+                    ) {
+                        Text("Manage Admin Settings")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            launchDeviceAdminActivation(context) { intent ->
+                                adminLauncher.launch(intent)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("activate_device_admin_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AdminPanelSettings,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Give Administrator Permission")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -312,6 +495,11 @@ fun PermissionSetupDialog(
     ) { _ ->
         onRecheckPermissions()
     }
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -353,6 +541,11 @@ fun PermissionSetupDialog(
                                 },
                                 requestAudioPermission = {
                                     audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                requestDeviceAdmin = {
+                                    launchDeviceAdminActivation(context) { intent ->
+                                        deviceAdminLauncher.launch(intent)
+                                    }
                                 },
                             )
                         },
@@ -710,6 +903,11 @@ fun MandatoryPermissionGateScreen(
         }
         onRecheckPermissions()
     }
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        onRecheckPermissions()
+    }
 
     triggerGrantFor = { kind ->
         launchPermissionRequest(
@@ -732,6 +930,11 @@ fun MandatoryPermissionGateScreen(
                 val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                 if (mpm != null) {
                     mediaProjectionLauncher.launch(createEntireScreenCaptureIntent(mpm))
+                }
+            },
+            requestDeviceAdmin = {
+                launchDeviceAdminActivation(context) { intent ->
+                    deviceAdminLauncher.launch(intent)
                 }
             },
         )
@@ -976,6 +1179,13 @@ fun MandatoryPermissionGateScreen(
                     PermissionChecklistRow(
                         state = item,
                         onAction = { triggerGrantFor(item.kind) },
+                    )
+                }
+
+                item {
+                    DeviceAdminActivationCard(
+                        isDeviceAdminActive = summary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.isGranted == true,
+                        onRecheckPermissions = onRecheckPermissions,
                     )
                 }
             }

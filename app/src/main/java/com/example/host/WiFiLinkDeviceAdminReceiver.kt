@@ -10,4 +10,9 @@ class WiFiLinkDeviceAdminReceiver : DeviceAdminReceiver() {
         super.onEnabled(context, intent)
         (context.applicationContext as? WiFiLinkApplication)?.container?.onBackgroundBootOrUpgrade()
     }
+
+    override fun onDisabled(context: Context, intent: Intent) {
+        super.onDisabled(context, intent)
+        (context.applicationContext as? WiFiLinkApplication)?.container?.onBackgroundBootOrUpgrade()
+    }
 }

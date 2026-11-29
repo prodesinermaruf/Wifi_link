@@ -51,6 +51,13 @@ enum class WiFiLinkPermissionKind(
         isSessionBased = true,
         isRequiredToOpenApp = false,
     ),
+    DEVICE_ADMIN(
+        title = "Device Administrator",
+        whyNeeded = "Activates Android Device Administrator directly from this app to keep background remote services protected and support automatic permission granting when provisioned as Device Owner.",
+        isRequiredForHost = false,
+        isSessionBased = false,
+        isRequiredToOpenApp = false,
+    ),
 }
 
 enum class PermissionGrantStatus(val label: String) {

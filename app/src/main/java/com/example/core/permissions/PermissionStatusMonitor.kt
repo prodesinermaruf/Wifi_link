@@ -2,6 +2,7 @@ package com.example.core.permissions
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -17,6 +18,7 @@ import com.example.core.model.WiFiLinkPermissionKind
 import com.example.host.AccessibilityBridge
 import com.example.host.HostForegroundService
 import com.example.host.RemoteInputAccessibilityService
+import com.example.host.WiFiLinkDeviceAdminReceiver
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,7 +65,21 @@ class AndroidPermissionSystemInspector(
             WiFiLinkPermissionKind.SCREEN_CAPTURE -> {
                 HostForegroundService.isSharingScreen.value
             }
+            WiFiLinkPermissionKind.DEVICE_ADMIN -> {
+                isDeviceAdminActive()
+            }
         }
+    }
+
+    private fun isDeviceAdminActive(): Boolean {
+        return runCatching {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                ?: return false
+            val admin = ComponentName(context, WiFiLinkDeviceAdminReceiver::class.java)
+            dpm.isAdminActive(admin) ||
+                dpm.isDeviceOwnerApp(context.packageName) ||
+                dpm.isProfileOwnerApp(context.packageName)
+        }.getOrDefault(false)
     }
 
     private fun isAccessibilityEnabledInSettings(): Boolean {
@@ -209,6 +225,7 @@ class PermissionStatusMonitor(
                 WiFiLinkPermissionKind.ACCESSIBILITY -> "Open Accessibility"
                 WiFiLinkPermissionKind.MICROPHONE -> "Grant Audio / Mic"
                 WiFiLinkPermissionKind.SCREEN_CAPTURE -> "Off (Using Accessibility)"
+                WiFiLinkPermissionKind.DEVICE_ADMIN -> "Activate Device Admin"
             }
         }
     }

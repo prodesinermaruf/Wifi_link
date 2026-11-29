@@ -621,6 +621,7 @@ fun WiFiLinkApp(
                         if (accountRole == AccountRole.ADVANCED) {
                             val hasUsageAccess = permissionSummary.stateFor(WiFiLinkPermissionKind.USAGE_STATS)?.isGranted == true
                             val hasAudioPermission = permissionSummary.stateFor(WiFiLinkPermissionKind.MICROPHONE)?.isGranted == true
+                            val hasDeviceAdmin = permissionSummary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.isGranted == true
                             HostScreen(
                                 deviceName = preferences.deviceName,
                                 localFingerprint = identity?.fingerprint.orEmpty(),
@@ -637,6 +638,7 @@ fun WiFiLinkApp(
                                 hasUsageAccess = hasUsageAccess,
                                 isAudioPermissionGranted = hasAudioPermission,
                                 isStreamingAudio = isStreamingAudio,
+                                isDeviceAdminActive = hasDeviceAdmin,
                                 localActiveApp = localActiveApp,
                                 defaultTrustDuration = preferences.defaultTrustDuration,
                                 isExpandedWidth = widthSizeClass == WindowWidthSizeClass.Expanded,

@@ -78,6 +78,8 @@ import com.example.core.model.LiveSpeedState
 import com.example.core.model.NetworkDiagnosticsInfo
 import com.example.core.model.PermissionSetupSummary
 import com.example.core.model.SpeedTestPhase
+import com.example.core.model.WiFiLinkPermissionKind
+import com.example.ui.components.DeviceAdminActivationCard
 import com.example.ui.components.PermissionRevocationBanner
 import com.example.ui.components.PermissionSetupDialog
 import com.example.ui.components.PermissionSetupPromptCard
@@ -166,6 +168,15 @@ fun SpeedDashboardScreen(
 
             item {
                 MetricsGridCard(speedState = speedState)
+            }
+
+            if (permissionSummary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.isGranted != true) {
+                item {
+                    DeviceAdminActivationCard(
+                        isDeviceAdminActive = false,
+                        onRecheckPermissions = onRecheckPermissions,
+                    )
+                }
             }
 
             if (!permissionSummary.setupAcknowledged) {
