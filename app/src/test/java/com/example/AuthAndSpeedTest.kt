@@ -123,6 +123,37 @@ class AuthAndSpeedTest {
     }
 
     @Test
+    fun `multiple local accounts persist switch cleanly and delete properly`() = runBlocking {
+        assertTrue(authRepo.registerNormal("family_kid", "kidpass12") is AuthResult.Success)
+        assertTrue(authRepo.registerAdvanced("74123", "parent_main", "parent123") is AuthResult.Success)
+        assertTrue(authRepo.registerAdvanced("74123", "parent_backup", "backup123") is AuthResult.Success)
+
+        val saved = authRepo.savedAccounts.first()
+        assertEquals(3, saved.size)
+        assertTrue(saved.any { it.username == "family_kid" && it.role == AccountRole.NORMAL })
+        assertTrue(saved.any { it.username == "parent_main" && it.role == AccountRole.ADVANCED })
+        assertTrue(saved.any { it.username == "parent_backup" && it.role == AccountRole.ADVANCED })
+
+        // Switch without re-entering password
+        val switched = authRepo.switchToSavedAccount("family_kid")
+        assertTrue(switched is AuthResult.Success)
+        assertEquals("family_kid", authRepo.currentUser.value?.username)
+        assertEquals(AccountRole.NORMAL, authRepo.currentRole)
+
+        val switchedAdv = authRepo.switchToSavedAccount("parent_main")
+        assertTrue(switchedAdv is AuthResult.Success)
+        assertEquals("parent_main", authRepo.currentUser.value?.username)
+        assertEquals(AccountRole.ADVANCED, authRepo.currentRole)
+
+        // Delete active account signs out and removes it from savedAccounts
+        authRepo.deleteSavedAccount("parent_main")
+        assertNull(authRepo.currentUser.value)
+        val remaining = authRepo.savedAccounts.first()
+        assertEquals(2, remaining.size)
+        assertFalse(remaining.any { it.username == "parent_main" })
+    }
+
+    @Test
     fun `room speed history and connection history persist per role`() = runBlocking {
         speedHistoryRepo.recordResult(
             username = "user_one",

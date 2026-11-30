@@ -45,6 +45,7 @@ data class HostSessionInfo(
     val controllerFingerprint: String,
     val remoteAddress: String,
     val connectedAtMs: Long,
+    val controllerAccountName: String? = null,
 )
 
 class WiFiLinkServer(
@@ -52,11 +53,25 @@ class WiFiLinkServer(
     private val trustedPeerRepository: TrustedPeerStore,
     private val connectionHistoryRecorder: ConnectionHistoryRecorder? = null,
 ) {
+    private class ClientSession(
+        val info: HostSessionInfo,
+        val socket: SSLSocket,
+        val output: DataOutputStream,
+        val writeMutex: Mutex = Mutex(),
+        val h264Queue: Channel<VideoFramePacket> = Channel(capacity = 120),
+        val pendingJpegFrame: AtomicReference<VideoFramePacket?> = AtomicReference(null),
+        val jpegSendScheduled: AtomicBoolean = AtomicBoolean(false),
+    ) {
+        var writerJob: Job? = null
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeMutex = Mutex()
 
     private val _listeningPort = MutableStateFlow<Int?>(null)
     val listeningPort: StateFlow<Int?> = _listeningPort.asStateFlow()
+
+    private val _connectedClients = MutableStateFlow<List<HostSessionInfo>>(emptyList())
+    val connectedClients: StateFlow<List<HostSessionInfo>> = _connectedClients.asStateFlow()
 
     private val _activeClient = MutableStateFlow<HostSessionInfo?>(null)
     val activeClient: StateFlow<HostSessionInfo?> = _activeClient.asStateFlow()
@@ -69,15 +84,10 @@ class WiFiLinkServer(
 
     private var serverSocket: SSLServerSocket? = null
     private var acceptJob: Job? = null
-    private var currentClientSocket: SSLSocket? = null
-    private var currentClientOutput: DataOutputStream? = null
+    private val sessions = ConcurrentHashMap<String, ClientSession>()
 
     private var currentPin: String = cryptoManager.generateSixDigitPin()
     private val pendingDecisions = ConcurrentHashMap<String, CompletableDeferred<TrustDuration?>>()
-    private val pendingJpegFrame = AtomicReference<VideoFramePacket?>(null)
-    private val jpegSendScheduled = AtomicBoolean(false)
-    private val h264Queue = Channel<VideoFramePacket>(capacity = 120)
-    private val h264DrainStarted = AtomicBoolean(false)
 
     @Volatile
     private var autoAcceptSameLanPeers: Boolean = false
@@ -191,13 +201,43 @@ class WiFiLinkServer(
         _pendingPairing.value = null
     }
 
-    private fun ensureH264DrainLoop() {
-        if (h264DrainStarted.compareAndSet(false, true)) {
+    private fun publishConnectedClients() {
+        val sorted = sessions.values
+            .map { it.info }
+            .sortedByDescending { it.connectedAtMs }
+        _connectedClients.value = sorted
+        _activeClient.value = sorted.firstOrNull()
+    }
+
+    private fun startH264DrainLoop(session: ClientSession) {
+        if (session.writerJob?.isActive == true) return
+        session.writerJob = scope.launch {
+            for (pkt in session.h264Queue) {
+                if (session.socket.isClosed) break
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeVideoFrame(session.output, pkt) }
+                }
+            }
+        }
+    }
+
+    private fun sendJpegToSession(session: ClientSession, frame: VideoFramePacket) {
+        if (session.socket.isClosed) return
+        session.pendingJpegFrame.set(frame)
+        if (session.jpegSendScheduled.compareAndSet(false, true)) {
             scope.launch {
-                for (pkt in h264Queue) {
-                    val out = currentClientOutput ?: continue
-                    writeMutex.withLock {
-                        runCatching { WireCodec.writeVideoFrame(out, pkt) }
+                try {
+                    while (!session.socket.isClosed) {
+                        val next = session.pendingJpegFrame.getAndSet(null) ?: break
+                        session.writeMutex.withLock {
+                            runCatching { WireCodec.writeVideoFrame(session.output, next) }
+                        }
+                    }
+                } finally {
+                    session.jpegSendScheduled.set(false)
+                    if (session.pendingJpegFrame.get() != null && !session.socket.isClosed) {
+                        val latest = session.pendingJpegFrame.getAndSet(null)
+                        if (latest != null) sendJpegToSession(session, latest)
                     }
                 }
             }
@@ -205,93 +245,122 @@ class WiFiLinkServer(
     }
 
     fun sendVideoFrame(frame: VideoFramePacket) {
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
         if ((frame.flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0) {
-            if (currentClientOutput == null) return
-            pendingJpegFrame.set(frame)
-            if (jpegSendScheduled.compareAndSet(false, true)) {
-                scope.launch {
-                    try {
-                        while (true) {
-                            val next = pendingJpegFrame.getAndSet(null) ?: break
-                            val out = currentClientOutput ?: break
-                            writeMutex.withLock {
-                                runCatching { WireCodec.writeVideoFrame(out, next) }
-                            }
-                        }
-                    } finally {
-                        jpegSendScheduled.set(false)
-                        if (pendingJpegFrame.get() != null && currentClientOutput != null) {
-                            val latest = pendingJpegFrame.getAndSet(null)
-                            if (latest != null) sendVideoFrame(latest)
-                        }
-                    }
-                }
+            for (session in currentSessions) {
+                sendJpegToSession(session, frame)
             }
             return
         }
-        if (currentClientOutput == null) return
-        ensureH264DrainLoop()
-        if (!h264Queue.trySend(frame).isSuccess) {
-            // Drain oldest frame only if network is backed up beyond 2s (120 frames)
-            h264Queue.tryReceive()
-            h264Queue.trySend(frame)
+        for (session in currentSessions) {
+            if (session.socket.isClosed) continue
+            startH264DrainLoop(session)
+            if (!session.h264Queue.trySend(frame).isSuccess) {
+                // Drain oldest frame only if network is backed up beyond 2s (120 frames)
+                session.h264Queue.tryReceive()
+                session.h264Queue.trySend(frame)
+            }
         }
     }
 
     fun sendAudioFrame(frame: AudioFramePacket) {
-        val out = currentClientOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeAudioFrame(out, frame) }
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            scope.launch {
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeAudioFrame(session.output, frame) }
+                }
             }
         }
     }
 
     fun notifyStreamStatus(status: ControlMessage.StreamStatus) {
-        val out = currentClientOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeControl(out, status) }
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            scope.launch {
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeControl(session.output, status) }
+                }
             }
         }
     }
 
     fun notifyAudioStatus(status: ControlMessage.AudioStreamStatus) {
-        val out = currentClientOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeControl(out, status) }
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            scope.launch {
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeControl(session.output, status) }
+                }
             }
         }
     }
 
     fun sendActiveAppStatus(status: ControlMessage.ActiveAppStatus) {
-        val out = currentClientOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeControl(out, status) }
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            scope.launch {
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeControl(session.output, status) }
+                }
             }
+        }
+    }
+
+    fun disconnectClient(
+        peerId: String,
+        reason: String = "Host stopped session",
+        revoked: Boolean = false,
+    ) {
+        val session = sessions.remove(peerId) ?: return
+        closeClientSession(session, reason, revoked, sendNotice = true)
+        publishConnectedClients()
+        if (sessions.isEmpty()) {
+            onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+            onClientSessionChanged?.invoke(false)
         }
     }
 
     fun disconnectActiveClient(reason: String = "Host stopped session", revoked: Boolean = false) {
         onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
-        val out = currentClientOutput
-        if (out != null) {
+        val all = sessions.values.toList()
+        sessions.clear()
+        for (session in all) {
+            closeClientSession(session, reason, revoked, sendNotice = true)
+        }
+        publishConnectedClients()
+        onClientSessionChanged?.invoke(false)
+    }
+
+    private fun closeClientSession(
+        session: ClientSession,
+        reason: String,
+        revoked: Boolean,
+        sendNotice: Boolean,
+    ) {
+        if (sendNotice && !session.socket.isClosed) {
             scope.launch {
                 runCatching {
-                    writeMutex.withLock {
-                        WireCodec.writeControl(out, ControlMessage.DisconnectNotice(reason, revoked))
+                    session.writeMutex.withLock {
+                        WireCodec.writeControl(session.output, ControlMessage.DisconnectNotice(reason, revoked))
                     }
                 }
+                runCatching { session.output.close() }
+                runCatching { session.socket.close() }
             }
+        } else {
+            runCatching { session.output.close() }
+            runCatching { session.socket.close() }
         }
-        runCatching { currentClientOutput?.close() }
-        runCatching { currentClientSocket?.close() }
-        currentClientOutput = null
-        currentClientSocket = null
-        _activeClient.value = null
-        onClientSessionChanged?.invoke(false)
+        session.pendingJpegFrame.set(null)
+        session.h264Queue.close()
+        session.writerJob?.cancel()
+        session.writerJob = null
     }
 
     fun stop() {
@@ -312,6 +381,7 @@ class WiFiLinkServer(
         localDeviceName: String,
         localPlatform: DevicePlatform,
     ) {
+        var registeredSession: ClientSession? = null
         try {
             socket.tcpNoDelay = true
             socket.soTimeout = 10_000
@@ -430,24 +500,37 @@ class WiFiLinkServer(
                 )
             }
 
-            // Replace any stale active socket cleanly to avoid duplicate sessions
-            if (currentClientSocket != null && currentClientSocket != socket) {
-                disconnectActiveClient("Replaced by newer session from ${clientHello.deviceName}")
+            // Replace only an older stale socket for this exact peerId; keep other accounts/controllers connected concurrently!
+            val previousForSamePeer = sessions.remove(clientHello.peerId)
+            if (previousForSamePeer != null && previousForSamePeer.socket !== socket) {
+                closeClientSession(
+                    previousForSamePeer,
+                    reason = "Replaced by newer session from ${clientHello.deviceName}",
+                    revoked = false,
+                    sendNotice = true,
+                )
             }
 
             val sessionStartedAtMs = System.currentTimeMillis()
-            currentClientSocket = socket
-            currentClientOutput = output
-            _activeClient.value = HostSessionInfo(
+            val sessionInfo = HostSessionInfo(
                 controllerPeerId = clientHello.peerId,
                 controllerName = clientHello.deviceName,
                 controllerPlatform = clientHello.platform,
                 controllerFingerprint = peerFingerprint,
                 remoteAddress = socket.inetAddress?.hostAddress ?: "",
                 connectedAtMs = sessionStartedAtMs,
+                controllerAccountName = clientHello.accountName?.takeIf { it.isNotBlank() },
             )
+            val session = ClientSession(
+                info = sessionInfo,
+                socket = socket,
+                output = output,
+            )
+            registeredSession = session
+            sessions[clientHello.peerId] = session
+            publishConnectedClients()
 
-            writeMutex.withLock {
+            session.writeMutex.withLock {
                 WireCodec.writeControl(
                     output,
                     ControlMessage.AuthResult(
@@ -477,7 +560,7 @@ class WiFiLinkServer(
                     if (packet is WirePacket.Control) {
                         when (val msg = packet.message) {
                             is ControlMessage.HeartbeatPing -> {
-                                writeMutex.withLock {
+                                session.writeMutex.withLock {
                                     WireCodec.writeControl(
                                         output,
                                         ControlMessage.HeartbeatPong(
@@ -492,13 +575,13 @@ class WiFiLinkServer(
                             }
                             is ControlMessage.FileListRequest -> {
                                 val resp = fileListProvider(msg.relativePath)
-                                writeMutex.withLock {
+                                session.writeMutex.withLock {
                                     WireCodec.writeControl(output, resp)
                                 }
                             }
                             is ControlMessage.FileActionRequest -> {
                                 val (listResp, previewResp) = fileActionHandler(msg)
-                                writeMutex.withLock {
+                                session.writeMutex.withLock {
                                     WireCodec.writeControl(output, listResp)
                                     if (previewResp != null) {
                                         WireCodec.writeControl(output, previewResp)
@@ -510,7 +593,7 @@ class WiFiLinkServer(
                                     val transferId = java.util.UUID.randomUUID().toString()
                                     val src = fileDownloadStreamProvider(msg.relativePath)
                                     if (src == null) {
-                                        writeMutex.withLock {
+                                        session.writeMutex.withLock {
                                             runCatching {
                                                 WireCodec.writeControl(
                                                     output,
@@ -525,7 +608,7 @@ class WiFiLinkServer(
                                         return@launch
                                     }
                                     try {
-                                        writeMutex.withLock {
+                                        session.writeMutex.withLock {
                                             WireCodec.writeControl(
                                                 output,
                                                 ControlMessage.FileTransferStart(
@@ -544,7 +627,7 @@ class WiFiLinkServer(
                                                 val read = stream.read(buf)
                                                 if (read <= 0) break
                                                 val b64 = android.util.Base64.encodeToString(buf, 0, read, android.util.Base64.NO_WRAP)
-                                                writeMutex.withLock {
+                                                session.writeMutex.withLock {
                                                     WireCodec.writeControl(
                                                         output,
                                                         ControlMessage.FileTransferChunk(
@@ -556,7 +639,7 @@ class WiFiLinkServer(
                                                 }
                                             }
                                         }
-                                        writeMutex.withLock {
+                                        session.writeMutex.withLock {
                                             WireCodec.writeControl(
                                                 output,
                                                 ControlMessage.FileTransferComplete(
@@ -566,7 +649,7 @@ class WiFiLinkServer(
                                             )
                                         }
                                     } catch (e: Exception) {
-                                        writeMutex.withLock {
+                                        session.writeMutex.withLock {
                                             runCatching {
                                                 WireCodec.writeControl(
                                                     output,
@@ -611,7 +694,7 @@ class WiFiLinkServer(
                                     }
                                     if (msg.success) {
                                         val updatedList = fileListProvider(upload.destinationDirPath)
-                                        writeMutex.withLock {
+                                        session.writeMutex.withLock {
                                             WireCodec.writeControl(output, updatedList)
                                         }
                                     }
@@ -619,7 +702,7 @@ class WiFiLinkServer(
                             }
                             is ControlMessage.InstalledAppsRequest -> {
                                 val apps = installedAppsProvider()
-                                writeMutex.withLock {
+                                session.writeMutex.withLock {
                                     WireCodec.writeControl(
                                         output,
                                         ControlMessage.InstalledAppsResponse(apps),
@@ -677,18 +760,20 @@ class WiFiLinkServer(
         } catch (err: Exception) {
             _lastError.value = "${err::class.java.simpleName}: ${err.message}"
         } finally {
-            if (currentClientSocket == socket) {
-                onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
-                pendingJpegFrame.set(null)
-                while (h264Queue.tryReceive().isSuccess) {
-                    // clear stale queued frames on disconnect
+            val session = registeredSession
+            if (session != null && sessions[session.info.controllerPeerId] === session) {
+                sessions.remove(session.info.controllerPeerId, session)
+                closeClientSession(session, reason = "Session closed", revoked = false, sendNotice = false)
+                publishConnectedClients()
+                if (sessions.isEmpty()) {
+                    onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+                    onClientSessionChanged?.invoke(false)
                 }
-                currentClientOutput = null
-                currentClientSocket = null
-                _activeClient.value = null
-                onClientSessionChanged?.invoke(false)
+            } else if (session != null) {
+                closeClientSession(session, reason = "Session replaced", revoked = false, sendNotice = false)
+            } else {
+                runCatching { socket.close() }
             }
-            runCatching { socket.close() }
         }
     }
 

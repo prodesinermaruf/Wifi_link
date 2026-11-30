@@ -89,6 +89,7 @@ data class SessionMetrics(
     val peerFingerprint: String,
     val host: String,
     val port: Int,
+    val peerAccountName: String? = null,
     val rttMs: Long = 0L,
     val fps: Int = 0,
     val bitrateKbps: Int = 0,
@@ -242,3 +243,68 @@ data class PairingQrPayload(
         }
     }
 }
+
+sealed interface ManualTargetParseResult {
+    data class QrUri(val rawUri: String) : ManualTargetParseResult
+    data class HostPort(val host: String, val port: Int) : ManualTargetParseResult
+    data object Invalid : ManualTargetParseResult
+}
+
+object ManualTargetParser {
+    const val DEFAULT_TLS_PORT = 49152
+
+    fun parse(rawInput: String, portInput: String): ManualTargetParseResult {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return ManualTargetParseResult.Invalid
+        if (trimmed.startsWith("wifilink://pair?", ignoreCase = true)) {
+            return if (PairingQrPayload.parse(trimmed) != null) {
+                ManualTargetParseResult.QrUri(trimmed)
+            } else {
+                ManualTargetParseResult.Invalid
+            }
+        }
+
+        val strippedScheme = trimmed
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .removePrefix("tcp://")
+            .removePrefix("tls://")
+            .substringBefore('/')
+            .trim()
+        if (strippedScheme.isEmpty()) return ManualTargetParseResult.Invalid
+
+        var parsedHost = strippedScheme
+        var embeddedPort: Int? = null
+        if (strippedScheme.startsWith("[")) {
+            val closeIdx = strippedScheme.indexOf(']')
+            if (closeIdx > 1) {
+                parsedHost = strippedScheme.substring(1, closeIdx).trim()
+                val after = strippedScheme.substring(closeIdx + 1)
+                if (after.startsWith(":")) {
+                    embeddedPort = after.drop(1).toIntOrNull()?.takeIf { it in 1..65535 }
+                }
+            }
+        } else {
+            val firstColon = strippedScheme.indexOf(':')
+            val lastColon = strippedScheme.lastIndexOf(':')
+            if (firstColon > 0 && firstColon == lastColon) {
+                val portCandidate = strippedScheme.substring(lastColon + 1).toIntOrNull()
+                if (portCandidate != null && portCandidate in 1..65535) {
+                    parsedHost = strippedScheme.substring(0, lastColon).trim()
+                    embeddedPort = portCandidate
+                }
+            }
+        }
+
+        if (parsedHost.isBlank()) return ManualTargetParseResult.Invalid
+        val explicitFieldPort = portInput.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val resolvedPort = embeddedPort ?: explicitFieldPort ?: DEFAULT_TLS_PORT
+        return ManualTargetParseResult.HostPort(host = parsedHost, port = resolvedPort)
+    }
+}
+
+fun isJpegVideoFrame(flags: Int, data: ByteArray): Boolean {
+    return (flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0 ||
+        (data.size >= 2 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte())
+}
+

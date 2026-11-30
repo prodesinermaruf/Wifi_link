@@ -151,6 +151,7 @@ fun WiFiLinkApp(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
     val accountRole by viewModel.accountRole.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val authNotice by viewModel.authNotice.collectAsStateWithLifecycle()
@@ -173,6 +174,7 @@ fun WiFiLinkApp(
     val hostPort by viewModel.hostPort.collectAsStateWithLifecycle()
     val pairingQrUri by viewModel.hostPairingQrUri.collectAsStateWithLifecycle()
     val hostActiveClient by viewModel.hostActiveClient.collectAsStateWithLifecycle()
+    val hostConnectedClients by viewModel.hostConnectedClients.collectAsStateWithLifecycle()
     val incomingPairing by viewModel.incomingPairingRequest.collectAsStateWithLifecycle()
     val isSharingScreen by viewModel.isSharingScreen.collectAsStateWithLifecycle()
     val isStreamingAudio by viewModel.isStreamingAudio.collectAsStateWithLifecycle()
@@ -523,6 +525,9 @@ fun WiFiLinkApp(
                             onRegisterAdvanced = viewModel::registerAdvanced,
                             onLoginAdvanced = viewModel::loginAdvanced,
                             onLogout = viewModel::logout,
+                            savedAccounts = savedAccounts,
+                            onSwitchAccount = viewModel::switchSavedAccount,
+                            onDeleteAccount = viewModel::deleteSavedAccount,
                         )
                     }
 
@@ -634,6 +639,7 @@ fun WiFiLinkApp(
                                 hostPort = hostPort,
                                 pairingQrUri = pairingQrUri,
                                 activeClient = hostActiveClient,
+                                connectedClients = hostConnectedClients,
                                 incomingPairing = incomingPairing,
                                 isSharingScreen = isSharingScreen,
                                 needsFreshProjectionConsent = needsFreshConsent,
@@ -653,6 +659,7 @@ fun WiFiLinkApp(
                                 onMediaProjectionResult = viewModel::onMediaProjectionResult,
                                 onStopScreenSharing = viewModel::stopScreenSharing,
                                 onEmergencyStop = viewModel::triggerEmergencyStop,
+                                onDisconnectClient = viewModel::disconnectHostClient,
                                 onPermissionsChanged = viewModel::recheckPermissions,
                             )
                         }

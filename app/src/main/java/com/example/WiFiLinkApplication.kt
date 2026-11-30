@@ -100,6 +100,9 @@ class WiFiLinkContainer(context: Context) {
     var cachedPeerId: String = "local-device"
 
     @Volatile
+    var cachedDeviceName: String = "WiFiLink Device"
+
+    @Volatile
     var cachedLocalStorageTreeUri: String? = null
 
     @Volatile
@@ -149,6 +152,11 @@ class WiFiLinkContainer(context: Context) {
 
     init {
         lanNetworkMonitor.start()
+        nsdDiscoveryManager.configureTlsProber(
+            cryptoManager = cryptoManager,
+            deviceNameProvider = { cachedDeviceName },
+            identityProvider = { ensureIdentity() },
+        )
         appScope.launch {
             server.listeningPort.collect { port ->
                 _hostDiscoverable.value = port != null
@@ -157,6 +165,7 @@ class WiFiLinkContainer(context: Context) {
         appScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 cachedLocalStorageTreeUri = prefs.localStorageTreeUri
+                cachedDeviceName = prefs.deviceName
             }
         }
         // Start Host Mode in background whenever Wi-Fi/LAN is active (does NOT block on Camera/Mic/UI open)
@@ -297,7 +306,7 @@ class WiFiLinkContainer(context: Context) {
         appScope.launch {
             while (isActive) {
                 delay(1_500L)
-                if (server.activeClient.value != null || _hostDiscoverable.value) {
+                if (server.connectedClients.value.isNotEmpty() || _hostDiscoverable.value) {
                     val hasUsageAccess = permissionStatusMonitor.summary.value
                         .stateFor(com.example.core.model.WiFiLinkPermissionKind.USAGE_STATS)?.isGranted == true
                     activeAppMonitor.pollUsageStatsIfPermitted(
@@ -492,6 +501,12 @@ class WiFiLinkContainer(context: Context) {
         manuallyDisconnectedPeerIds.remove(peerId)
     }
 
+    fun resetControllerReconnectStateForAccountSwitch() {
+        manuallyDisconnectedPeerIds.clear()
+        lastAutoReconnectAttemptPeerId = null
+        lastAutoReconnectAttemptMs = 0L
+    }
+
     fun connectToPeer(peer: DiscoveredPeer) {
         if (authRepository.currentUser.value?.canAccessRemoteControl != true) return
         manuallyDisconnectedPeerIds.remove(peer.peerId)
@@ -499,6 +514,7 @@ class WiFiLinkContainer(context: Context) {
             val id = ensureIdentity()
             val prefs = preferencesRepository.preferencesFlow.first()
             val plat = lanNetworkMonitor.detectLocalPlatform()
+            val accountName = authRepository.currentUser.value?.username
             client.connect(
                 identity = id,
                 localDeviceName = prefs.deviceName,
@@ -514,6 +530,7 @@ class WiFiLinkContainer(context: Context) {
                     pinCode = null,
                     trustDuration = prefs.defaultTrustDuration,
                 ),
+                localAccountName = accountName,
             )
         }
     }
@@ -530,6 +547,7 @@ class WiFiLinkContainer(context: Context) {
             val targetPort = liveMatch?.port ?: entity.lastPort
             val peerPlat = runCatching { DevicePlatform.valueOf(entity.platform) }
                 .getOrDefault(DevicePlatform.ANDROID_PHONE)
+            val accountName = authRepository.currentUser.value?.username
             client.connect(
                 identity = id,
                 localDeviceName = prefs.deviceName,
@@ -545,6 +563,7 @@ class WiFiLinkContainer(context: Context) {
                     pinCode = null,
                     trustDuration = prefs.defaultTrustDuration,
                 ),
+                localAccountName = accountName,
             )
         }
     }

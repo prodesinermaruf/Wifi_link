@@ -3,9 +3,11 @@ package com.example.core.data
 import com.example.core.model.AccountRole
 import com.example.core.model.AuthenticatedUser
 import com.example.core.security.AuthSecurityManager
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 
 sealed interface AuthResult {
     data class Success(val user: AuthenticatedUser) : AuthResult
@@ -19,6 +21,19 @@ class AuthRepository(
 ) {
     private val _currentUser = MutableStateFlow<AuthenticatedUser?>(null)
     val currentUser: StateFlow<AuthenticatedUser?> = _currentUser.asStateFlow()
+
+    val savedAccounts: Flow<List<AuthenticatedUser>> = userAccountDao.observeAllAccounts().map { entities ->
+        entities.mapNotNull { entity ->
+            val role = runCatching { AccountRole.valueOf(entity.role) }.getOrNull()
+                ?.takeIf { it != AccountRole.LOGGED_OUT } ?: return@mapNotNull null
+            AuthenticatedUser(
+                username = entity.username,
+                role = role,
+                createdAtMs = entity.createdAtMs,
+                isLocalOnly = true,
+            )
+        }
+    }
 
     val currentRole: AccountRole
         get() = _currentUser.value?.role ?: AccountRole.LOGGED_OUT
@@ -89,6 +104,32 @@ class AuthRepository(
 
     suspend fun loginAdvanced(usernameInput: String, passwordInput: String): AuthResult {
         return loginInternal(usernameInput, passwordInput, expectedRole = AccountRole.ADVANCED)
+    }
+
+    suspend fun switchToSavedAccount(usernameInput: String): AuthResult {
+        val username = usernameInput.trim()
+        val account = userAccountDao.getByUsername(username)
+            ?: return AuthResult.Error("Saved account \"$username\" no longer exists.")
+        val role = runCatching { AccountRole.valueOf(account.role) }.getOrNull()
+            ?.takeIf { it != AccountRole.LOGGED_OUT }
+            ?: return AuthResult.Error("Saved account \"$username\" has an invalid role.")
+        val user = AuthenticatedUser(
+            username = account.username,
+            role = role,
+            createdAtMs = account.createdAtMs,
+            isLocalOnly = true,
+        )
+        persistSealedSession(user)
+        _currentUser.value = user
+        return AuthResult.Success(user)
+    }
+
+    suspend fun deleteSavedAccount(usernameInput: String) {
+        val username = usernameInput.trim()
+        if (_currentUser.value?.username == username) {
+            logout()
+        }
+        userAccountDao.deleteByUsername(username)
     }
 
     suspend fun logout() {

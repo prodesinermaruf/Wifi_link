@@ -98,6 +98,7 @@ fun HostScreen(
     hostPort: Int?,
     pairingQrUri: String?,
     activeClient: HostSessionInfo?,
+    connectedClients: List<HostSessionInfo> = emptyList(),
     incomingPairing: IncomingPairingRequest?,
     isSharingScreen: Boolean,
     needsFreshProjectionConsent: Boolean,
@@ -117,6 +118,7 @@ fun HostScreen(
     onMediaProjectionResult: (Int, Intent?) -> Unit,
     onStopScreenSharing: () -> Unit,
     onEmergencyStop: () -> Unit,
+    onDisconnectClient: (String) -> Unit = {},
     onPermissionsChanged: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -224,6 +226,12 @@ fun HostScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val effectiveClients = if (connectedClients.isNotEmpty()) {
+                connectedClients
+            } else {
+                listOfNotNull(activeClient)
+            }
+
             item {
                 HostHeroCard(
                     deviceName = deviceName,
@@ -236,11 +244,12 @@ fun HostScreen(
                 )
             }
 
-            if (activeClient != null) {
+            if (effectiveClients.isNotEmpty()) {
                 item {
-                    ActiveControllerCard(
-                        client = activeClient,
-                        onEmergencyStop = onEmergencyStop,
+                    ConnectedControllersCard(
+                        clients = effectiveClients,
+                        onDisconnectClient = onDisconnectClient,
+                        onDisconnectAll = onEmergencyStop,
                     )
                 }
             }
@@ -275,7 +284,7 @@ fun HostScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             PermissionGatesCard(
                                 hostDiscoverable = hostDiscoverable,
-                                activeClient = activeClient,
+                                connectedClients = effectiveClients,
                                 isSharingScreen = isSharingScreen,
                                 needsFreshConsent = needsFreshProjectionConsent,
                                 isAccessibilityEnabled = isAccessibilityEnabled,
@@ -330,7 +339,7 @@ fun HostScreen(
                 item {
                     PermissionGatesCard(
                         hostDiscoverable = hostDiscoverable,
-                        activeClient = activeClient,
+                        connectedClients = effectiveClients,
                         isSharingScreen = isSharingScreen,
                         needsFreshConsent = needsFreshProjectionConsent,
                         isAccessibilityEnabled = isAccessibilityEnabled,
@@ -479,39 +488,78 @@ private fun HostHeroCard(
 }
 
 @Composable
-private fun ActiveControllerCard(
-    client: HostSessionInfo,
-    onEmergencyStop: () -> Unit,
+private fun ConnectedControllersCard(
+    clients: List<HostSessionInfo>,
+    onDisconnectClient: (String) -> Unit,
+    onDisconnectAll: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = statusColors.healthyContainer,
         border = BorderStroke(1.dp, statusColors.healthy.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("connected_controllers_card"),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
-                    text = "Active Controller: ${client.controllerName}",
+                    text = if (clients.size == 1) {
+                        "Active Controller (1)"
+                    } else {
+                        "Connected Controllers (${clients.size})"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = statusColors.healthy,
                 )
-                Text(
-                    text = "${client.controllerPlatform.label} · ${client.remoteAddress}",
-                    style = MaterialTheme.typography.labelSmall,
-                )
+                if (clients.size > 1) {
+                    TextButton(onClick = onDisconnectAll) {
+                        Text("Disconnect All", color = statusColors.danger)
+                    }
+                }
             }
-            OutlinedButton(
-                onClick = onEmergencyStop,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
-                border = BorderStroke(1.dp, statusColors.danger),
-            ) {
-                Text("Disconnect")
+
+            clients.forEach { client ->
+                val accountSuffix = client.controllerAccountName
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " · Account: $it" }
+                    .orEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("host_client_row_${client.controllerPeerId}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${client.controllerName}$accountSuffix",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${client.controllerPlatform.label} · ${client.remoteAddress}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onDisconnectClient(client.controllerPeerId) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
+                        border = BorderStroke(1.dp, statusColors.danger),
+                        modifier = Modifier.testTag("disconnect_host_client_${client.controllerPeerId}"),
+                    ) {
+                        Text("Disconnect")
+                    }
+                }
             }
         }
     }
@@ -611,7 +659,7 @@ private fun PairingCredentialsCard(
 @Composable
 private fun PermissionGatesCard(
     hostDiscoverable: Boolean,
-    activeClient: HostSessionInfo?,
+    connectedClients: List<HostSessionInfo>,
     isSharingScreen: Boolean,
     needsFreshConsent: Boolean,
     isAccessibilityEnabled: Boolean,
@@ -650,11 +698,20 @@ private fun PermissionGatesCard(
                 icon = Icons.Filled.Lock,
                 title = "1. Connection Authorization",
                 subtitle = when {
-                    activeClient != null -> "Authorized: ${activeClient.controllerName}"
+                    connectedClients.size > 1 -> "Authorized (${connectedClients.size}): " +
+                        connectedClients.joinToString(", ") { client ->
+                            val acct = client.controllerAccountName?.takeIf { it.isNotBlank() }
+                            if (acct != null) "${client.controllerName} ($acct)" else client.controllerName
+                        }
+                    connectedClients.size == 1 -> {
+                        val c = connectedClients.first()
+                        val acct = c.controllerAccountName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        "Authorized: ${c.controllerName}$acct"
+                    }
                     hostDiscoverable -> "Waiting for paired or approved controller"
                     else -> "Host offline — enable discoverability when ready"
                 },
-                isReady = activeClient != null,
+                isReady = connectedClients.isNotEmpty(),
                 actionLabel = null,
                 onAction = null,
             )

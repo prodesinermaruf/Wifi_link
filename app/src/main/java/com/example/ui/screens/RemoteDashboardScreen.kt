@@ -725,11 +725,16 @@ fun RemoteDashboardScreen(
                             items(unifiedDevices, key = { it.peerId }) { item ->
                                 AvailableDeviceRowCard(
                                     device = item,
+                                    isCurrentlyConnected = connectedMetrics?.peerId == item.peerId,
                                     onClick = {
-                                        when {
-                                            item.discoveredPeer != null -> onConnectPeer(item.discoveredPeer)
-                                            item.trustedEntity != null -> onConnectTrusted(item.trustedEntity)
-                                            else -> showPairingSheet = true
+                                        if (connectedMetrics?.peerId == item.peerId) {
+                                            onOpenViewer(false)
+                                        } else {
+                                            when {
+                                                item.discoveredPeer != null -> onConnectPeer(item.discoveredPeer)
+                                                item.trustedEntity != null -> onConnectTrusted(item.trustedEntity)
+                                                else -> showPairingSheet = true
+                                            }
                                         }
                                     },
                                 )
@@ -1268,6 +1273,7 @@ private fun RemoteActionTile(
 @Composable
 private fun AvailableDeviceRowCard(
     device: UnifiedDeviceRowModel,
+    isCurrentlyConnected: Boolean = false,
     onClick: () -> Unit,
 ) {
     GlassNavyCard(
@@ -1299,7 +1305,13 @@ private fun AvailableDeviceRowCard(
                         .align(Alignment.BottomEnd)
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(if (device.isOnline) RemoteOnlineGreen else RemoteOfflineSlate),
+                        .background(
+                            when {
+                                isCurrentlyConnected -> RemoteCyanGlow
+                                device.isOnline -> RemoteOnlineGreen
+                                else -> RemoteOfflineSlate
+                            },
+                        ),
                 )
             }
 
@@ -1327,23 +1339,39 @@ private fun AvailableDeviceRowCard(
 
             Surface(
                 shape = CircleShape,
-                color = if (device.isOnline) RemoteOnlineGreenContainer else RemoteOfflineSlateContainer,
+                color = when {
+                    isCurrentlyConnected -> RemoteCyanGlow.copy(alpha = 0.16f)
+                    device.isOnline -> RemoteOnlineGreenContainer
+                    else -> RemoteOfflineSlateContainer
+                },
                 border = BorderStroke(
                     1.dp,
-                    if (device.isOnline) RemoteOnlineGreen.copy(alpha = 0.65f) else RemoteGlassStroke,
+                    when {
+                        isCurrentlyConnected -> RemoteCyanGlow.copy(alpha = 0.75f)
+                        device.isOnline -> RemoteOnlineGreen.copy(alpha = 0.65f)
+                        else -> RemoteGlassStroke
+                    },
                 ),
             ) {
                 Text(
-                    text = if (device.isOnline) "Online" else "Offline",
+                    text = when {
+                        isCurrentlyConnected -> "Connected"
+                        device.isOnline -> "Online"
+                        else -> "Offline"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (device.isOnline) RemoteOnlineGreen else RemoteTextMuted,
+                    color = when {
+                        isCurrentlyConnected -> RemoteCyanGlow
+                        device.isOnline -> RemoteOnlineGreen
+                        else -> RemoteTextMuted
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 )
             }
 
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Connect or pair",
+                contentDescription = if (isCurrentlyConnected) "Open remote viewer" else "Connect or pair",
                 tint = RemoteTextMuted,
             )
         }

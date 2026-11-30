@@ -100,26 +100,26 @@ object AccessibilityScreenRenderer {
 
             val containerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 1.5f
-                color = Color.parseColor("#1E293B")
+                strokeWidth = 1f
+                color = Color.parseColor("#1A334155")
             }
             val clickableFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
-                color = Color.parseColor("#2422D3EE")
+                color = Color.parseColor("#FF14202E")
             }
             val clickableStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2f
-                color = Color.parseColor("#AA22D3EE")
+                strokeWidth = 1.2f
+                color = Color.parseColor("#4464748B")
             }
             val editableFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
-                color = Color.parseColor("#2838BDF8")
+                color = Color.parseColor("#FF172536")
             }
             val editableStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2.5f
-                color = Color.parseColor("#FF38BDF8")
+                strokeWidth = 1.5f
+                color = Color.parseColor("#8838BDF8")
             }
             val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#F1F5F9")
@@ -157,34 +157,29 @@ object AccessibilityScreenRenderer {
                         canvas.drawRoundRect(rect, radius, radius, clickableFillPaint)
                         canvas.drawRoundRect(rect, radius, radius, clickableStrokePaint)
                     }
-                    node.depth in 1..6 -> {
+                    node.depth in 1..4 && node.label != null -> {
                         canvas.drawRoundRect(rect, radius, radius, containerPaint)
                     }
                 }
 
                 val label = node.label?.trim()
-                if (!label.isNullOrBlank() && w >= 20f && h >= 14f) {
+                if (!label.isNullOrBlank() && w >= 24f && h >= 16f) {
                     val availW = (w - 12f).coerceAtLeast(12f)
                     val ellipsized = TextUtils.ellipsize(label, textPaint, availW, TextUtils.TruncateAt.END).toString()
                     val textY = top + (h / 2f) - ((textPaint.descent() + textPaint.ascent()) / 2f)
+                    canvas.save()
+                    canvas.clipRect(rect)
                     canvas.drawText(ellipsized, left + 6f, textY.coerceIn(top + 12f, bottom - 4f), textPaint)
+                    canvas.restore()
                 }
             }
 
-            if (isScreenOff || isSecureWindow || !activePackageLabel.isNullOrBlank()) {
+            if (isScreenOff || isSecureWindow || nodes.isEmpty()) {
                 val bannerText = when {
                     isScreenOff -> "Screen Off · Tap Wake Button to Light Up Display"
                     isSecureWindow -> "Locked / Protected Screen · Remote Control Active"
-                    else -> "Live UI Mirror · $activePackageLabel"
+                    else -> "Display Active · Tap Wake if Screen Looks Blank"
                 }
-                val bannerH = (targetH * 0.05f).coerceIn(30f, 52f)
-                canvas.drawRect(0f, 0f, targetW.toFloat(), bannerH, bannerBgPaint)
-                val availW = (targetW - 24f).coerceAtLeast(40f)
-                val clipped = TextUtils.ellipsize(bannerText, bannerTextPaint, availW, TextUtils.TruncateAt.END).toString()
-                val textY = (bannerH / 2f) - ((bannerTextPaint.descent() + bannerTextPaint.ascent()) / 2f)
-                canvas.drawText(clipped, 12f, textY, bannerTextPaint)
-            } else if (nodes.isEmpty()) {
-                val bannerText = "Display Active · Tap Wake or Fast UI if Blank"
                 val bannerH = (targetH * 0.05f).coerceIn(30f, 52f)
                 canvas.drawRect(0f, 0f, targetW.toFloat(), bannerH, bannerBgPaint)
                 val availW = (targetW - 24f).coerceAtLeast(40f)

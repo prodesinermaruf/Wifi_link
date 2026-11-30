@@ -54,6 +54,7 @@ sealed interface ControlMessage {
         val fingerprint: String,
         val nonce: String,
         val protocolVersion: Int = 1,
+        val accountName: String? = null,
     ) : ControlMessage
 
     @Serializable
@@ -320,6 +321,8 @@ sealed interface ControlMessage {
 @Serializable
 enum class RemoteFileAction {
     PREVIEW_TEXT,
+    CREATE_FOLDER,
+    CREATE_NOTE,
     RENAME,
     COPY,
     MOVE,

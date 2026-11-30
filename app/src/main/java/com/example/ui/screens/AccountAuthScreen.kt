@@ -21,19 +21,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -77,6 +83,9 @@ fun AccountAuthScreen(
     onRegisterAdvanced: (String, String, String) -> Unit,
     onLoginAdvanced: (String, String) -> Unit,
     onLogout: () -> Unit,
+    savedAccounts: List<AuthenticatedUser> = emptyList(),
+    onSwitchAccount: (String) -> Unit = {},
+    onDeleteAccount: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
@@ -84,6 +93,7 @@ fun AccountAuthScreen(
     var portalMode by remember { mutableStateOf(AuthPortalMode.NORMAL) }
     var normalAction by remember { mutableStateOf(AuthActionMode.LOGIN) }
     var advancedAction by remember { mutableStateOf(AuthActionMode.LOGIN) }
+    var showAddOrLoginForm by remember { mutableStateOf(false) }
 
     var normalUsername by remember { mutableStateOf("") }
     var normalPassword by remember { mutableStateOf("") }
@@ -92,6 +102,16 @@ fun AccountAuthScreen(
     var activationVerified by remember { mutableStateOf(false) }
     var advancedUsername by remember { mutableStateOf("") }
     var advancedPassword by remember { mutableStateOf("") }
+
+    LaunchedEffect(currentUser?.username) {
+        if (currentUser != null) {
+            showAddOrLoginForm = false
+            normalPassword = ""
+            advancedPassword = ""
+            activationCode = ""
+            activationVerified = false
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -126,7 +146,7 @@ fun AccountAuthScreen(
                         )
                     }
                     Text(
-                        text = "Encrypted on-device accounts (PBKDF2-SHA256) with no cloud servers.",
+                        text = "Encrypted on-device accounts (PBKDF2-SHA256) with 1-tap multi-account switching.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -175,16 +195,36 @@ fun AccountAuthScreen(
                 item {
                     SignedInProfileCard(
                         user = currentUser,
+                        showAddForm = showAddOrLoginForm,
+                        onToggleAddForm = {
+                            showAddOrLoginForm = !showAddOrLoginForm
+                            onClearFeedback()
+                        },
                         onLogout = {
                             activationCode = ""
                             activationVerified = false
                             advancedPassword = ""
                             normalPassword = ""
+                            showAddOrLoginForm = false
                             onLogout()
                         },
                     )
                 }
-            } else {
+            }
+
+            if (savedAccounts.isNotEmpty()) {
+                item {
+                    SavedAccountsCard(
+                        savedAccounts = savedAccounts,
+                        activeUsername = currentUser?.username,
+                        authBusy = authBusy,
+                        onSwitchAccount = onSwitchAccount,
+                        onDeleteAccount = onDeleteAccount,
+                    )
+                }
+            }
+
+            if (currentUser == null || showAddOrLoginForm) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -521,6 +561,8 @@ fun AccountAuthScreen(
 @Composable
 private fun SignedInProfileCard(
     user: AuthenticatedUser,
+    showAddForm: Boolean,
+    onToggleAddForm: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
@@ -568,19 +610,151 @@ private fun SignedInProfileCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            OutlinedButton(
-                onClick = onLogout,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
-                border = BorderStroke(1.dp, statusColors.danger),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("logout_button"),
-                shape = RoundedCornerShape(12.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Filled.Logout, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign Out Securely")
+                OutlinedButton(
+                    onClick = onToggleAddForm,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("toggle_add_account_button"),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (showAddForm) "Hide Login" else "Add Account")
+                }
+
+                OutlinedButton(
+                    onClick = onLogout,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = statusColors.danger),
+                    border = BorderStroke(1.dp, statusColors.danger),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("logout_button"),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sign Out")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedAccountsCard(
+    savedAccounts: List<AuthenticatedUser>,
+    activeUsername: String?,
+    authBusy: Boolean,
+    onSwitchAccount: (String) -> Unit,
+    onDeleteAccount: (String) -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, statusColors.hairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("saved_accounts_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Saved Accounts (${savedAccounts.size})",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = "Tap Switch to change active account without losing your device pairing or Host connection.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            savedAccounts.forEach { account ->
+                val isActive = activeUsername.equals(account.username, ignoreCase = true)
+                val isAdv = account.role == AccountRole.ADVANCED
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    },
+                    border = if (isActive) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saved_account_row_${account.username}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isAdv) Icons.Filled.VerifiedUser else Icons.Filled.Person,
+                            contentDescription = account.role.label,
+                            tint = if (isAdv) MaterialTheme.colorScheme.primary else statusColors.healthy,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = account.username,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = account.role.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (isActive) {
+                            StatusBadge(
+                                text = "Active",
+                                textColor = statusColors.healthy,
+                                containerColor = statusColors.healthyContainer,
+                            )
+                        } else {
+                            OutlinedButton(
+                                onClick = { onSwitchAccount(account.username) },
+                                enabled = !authBusy,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("switch_account_button_${account.username}"),
+                            ) {
+                                Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Switch")
+                            }
+                        }
+                        IconButton(
+                            onClick = { onDeleteAccount(account.username) },
+                            enabled = !authBusy,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_account_button_${account.username}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Remove ${account.username}",
+                                tint = statusColors.danger,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

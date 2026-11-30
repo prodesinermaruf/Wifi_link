@@ -34,11 +34,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.URL
 import javax.net.ssl.SSLSocket
 
 class WiFiLinkClient(
@@ -100,6 +106,7 @@ class WiFiLinkClient(
     private var onAudioStatusListener: ((ControlMessage.AudioStreamStatus) -> Unit)? = null
 
     private var lastTarget: TargetSpec? = null
+    private var lastLocalAccountName: String? = null
 
     data class TargetSpec(
         val peerId: String?,
@@ -144,16 +151,19 @@ class WiFiLinkClient(
         localPlatform: DevicePlatform,
         qualityPreset: StreamQualityPreset,
         target: TargetSpec,
+        localAccountName: String? = null,
     ) {
         val targetKey = "${target.host}:${target.port}"
         if (!connectionGuard.tryAcquire(targetKey)) {
             if (connectionGuard.currentTarget() == targetKey) return
-            disconnect(reason = "Switching target")
+            disconnect(reason = "Switching target", clearTarget = false)
             if (!connectionGuard.tryAcquire(targetKey)) return
         }
 
         userRequestedDisconnect = false
         lastTarget = target
+        lastLocalAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
+        val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
         activeJob?.cancel()
         activeJob = scope.launch {
             runSessionWithReconnect(
@@ -163,6 +173,7 @@ class WiFiLinkClient(
                 qualityPreset = qualityPreset,
                 target = target,
                 targetKey = targetKey,
+                localAccountName = resolvedAccountName,
             )
         }
     }
@@ -172,10 +183,12 @@ class WiFiLinkClient(
         localDeviceName: String,
         localPlatform: DevicePlatform,
         qualityPreset: StreamQualityPreset,
+        localAccountName: String? = null,
     ) {
         val target = lastTarget ?: return
+        val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
         disconnect(reason = "Manual reconnect", clearTarget = false)
-        connect(identity, localDeviceName, localPlatform, qualityPreset, target)
+        connect(identity, localDeviceName, localPlatform, qualityPreset, target, resolvedAccountName)
     }
 
     fun submitPairingPin(
@@ -185,8 +198,10 @@ class WiFiLinkClient(
         qualityPreset: StreamQualityPreset,
         pinCode: String,
         trustDuration: TrustDuration,
+        localAccountName: String? = null,
     ) {
         val target = lastTarget ?: return
+        val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
         disconnect(reason = "Submitting PIN", clearTarget = false)
         connect(
             identity = identity,
@@ -194,6 +209,7 @@ class WiFiLinkClient(
             localPlatform = localPlatform,
             qualityPreset = qualityPreset,
             target = target.copy(pinCode = pinCode, trustDuration = trustDuration),
+            localAccountName = resolvedAccountName,
         )
     }
 
@@ -354,7 +370,7 @@ class WiFiLinkClient(
         }
         activeJob?.cancel()
         activeJob = null
-        closeSocket()
+        closeActiveSocket()
         connectionGuard.release()
         _activeRemoteApp.value = null
         _remoteFileList.value = null
@@ -370,6 +386,7 @@ class WiFiLinkClient(
         qualityPreset: StreamQualityPreset,
         target: TargetSpec,
         targetKey: String,
+        localAccountName: String?,
     ) {
         var attempt = 1
         var currentTarget = target
@@ -386,7 +403,8 @@ class WiFiLinkClient(
                     localDeviceName = localDeviceName,
                     localPlatform = localPlatform,
                     qualityPreset = qualityPreset,
-                    target = currentTarget,
+                    initialTarget = currentTarget,
+                    localAccountName = localAccountName,
                 )
 
                 when (outcome) {
@@ -436,7 +454,6 @@ class WiFiLinkClient(
         } catch (_: CancellationException) {
             // Normal cancellation
         } finally {
-            closeSocket()
             connectionGuard.release(targetKey)
         }
     }
@@ -454,29 +471,113 @@ class WiFiLinkClient(
         data class TerminalError(val message: String) : SessionOutcome
     }
 
+    private fun resolvePcHttpBootstrap(target: TargetSpec): TargetSpec? {
+        return runCatching {
+            val bootstrapUrl = URL("http://${target.host}:${NsdDiscoveryManager.HOST_HTTP_PORT}/api/bootstrap")
+            val getConn = (bootstrapUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1_500
+                readTimeout = 1_500
+                requestMethod = "GET"
+            }
+            val code = getConn.responseCode
+            if (code !in 200..299) {
+                getConn.disconnect()
+                return null
+            }
+            val body = getConn.inputStream.bufferedReader().use { it.readText() }
+            getConn.disconnect()
+
+            val root = WireCodec.json.parseToJsonElement(body).jsonObject
+            val idObj = root["identity"]?.jsonObject
+            val peerId = idObj?.get("peerId")?.jsonPrimitive?.content ?: target.peerId
+            val deviceName = idObj?.get("deviceName")?.jsonPrimitive?.content ?: target.peerName
+            val fingerprint = idObj?.get("fingerprint")?.jsonPrimitive?.content ?: target.expectedFingerprint
+            var hostState = root["hostState"]?.jsonObject
+            var discoverable = hostState?.get("discoverable")?.jsonPrimitive?.booleanOrNull == true
+            var tlsPort = hostState?.get("port")?.jsonPrimitive?.intOrNull?.takeIf { it in 1..65535 }
+
+            if (!discoverable || tlsPort == null) {
+                val toggleConn = (URL("http://${target.host}:${NsdDiscoveryManager.HOST_HTTP_PORT}/api/host/toggle").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2_000
+                    readTimeout = 2_000
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                toggleConn.outputStream.use { it.write("""{"discoverable":true}""".toByteArray(Charsets.UTF_8)) }
+                if (toggleConn.responseCode in 200..299) {
+                    val toggleBody = toggleConn.inputStream.bufferedReader().use { it.readText() }
+                    hostState = WireCodec.json.parseToJsonElement(toggleBody).jsonObject
+                    discoverable = hostState["discoverable"]?.jsonPrimitive?.booleanOrNull == true
+                    tlsPort = hostState["port"]?.jsonPrimitive?.intOrNull?.takeIf { it in 1..65535 }
+                }
+                toggleConn.disconnect()
+            }
+
+            val resolvedPort = tlsPort ?: NsdDiscoveryManager.DEFAULT_TLS_PORT
+            target.copy(
+                peerId = peerId,
+                peerName = deviceName,
+                platform = DevicePlatform.DESKTOP,
+                port = resolvedPort,
+                expectedFingerprint = fingerprint?.takeIf { it.isNotBlank() },
+            )
+        }.getOrNull()
+    }
+
     private suspend fun executeSingleSession(
         identity: DeviceCryptoIdentity,
         localDeviceName: String,
         localPlatform: DevicePlatform,
         qualityPreset: StreamQualityPreset,
-        target: TargetSpec,
+        initialTarget: TargetSpec,
+        localAccountName: String?,
     ): SessionOutcome {
+        var target = initialTarget
+        if (target.port == NsdDiscoveryManager.HOST_HTTP_PORT) {
+            val resolved = resolvePcHttpBootstrap(target)
+                ?: return SessionOutcome.Dropped(
+                    reason = "PC web dashboard at ${target.host}:3000 did not return Host TLS port",
+                    wasAuthenticated = false,
+                )
+            target = resolved
+        }
+
         var observedFingerprint = target.expectedFingerprint
-        val sslContext = cryptoManager.createTlsContext(
+        fun buildSslContext(expectedFp: String?) = cryptoManager.createTlsContext(
             identity = identity,
-            expectedPeerFingerprint = target.expectedFingerprint,
+            expectedPeerFingerprint = expectedFp,
             onPeerCertificateObserved = { _, fp -> observedFingerprint = fp },
         )
 
-        val socket = runCatching {
-            val s = sslContext.socketFactory.createSocket() as SSLSocket
-            s.connect(InetSocketAddress(target.host, target.port), 5_000)
+        var socket = runCatching {
+            val s = buildSslContext(target.expectedFingerprint).socketFactory.createSocket() as SSLSocket
+            s.connect(InetSocketAddress(target.host, target.port), 2_500)
             s.tcpNoDelay = true
-            s.soTimeout = 6_000
+            s.soTimeout = 4_000
             s.startHandshake()
             s
-        }.getOrElse { err ->
-            return SessionOutcome.Dropped(err.localizedMessage ?: "Connection failed", wasAuthenticated = false)
+        }.getOrElse { firstErr ->
+            // If direct TLS connect failed, check if Wifi_linkPC HTTP dashboard (:3000) is reachable & wake its Host mode
+            val wokeTarget = if (target.port != NsdDiscoveryManager.HOST_HTTP_PORT) {
+                resolvePcHttpBootstrap(target)
+            } else null
+            if (wokeTarget != null && wokeTarget.port != NsdDiscoveryManager.HOST_HTTP_PORT) {
+                target = wokeTarget
+                observedFingerprint = target.expectedFingerprint
+                runCatching {
+                    val s = buildSslContext(target.expectedFingerprint).socketFactory.createSocket() as SSLSocket
+                    s.connect(InetSocketAddress(target.host, target.port), 2_500)
+                    s.tcpNoDelay = true
+                    s.soTimeout = 4_000
+                    s.startHandshake()
+                    s
+                }.getOrElse { secondErr ->
+                    return SessionOutcome.Dropped(secondErr.localizedMessage ?: "Connection failed", wasAuthenticated = false)
+                }
+            } else {
+                return SessionOutcome.Dropped(firstErr.localizedMessage ?: "Connection failed", wasAuthenticated = false)
+            }
         }
 
         activeSocket = socket
@@ -496,6 +597,7 @@ class WiFiLinkClient(
                     platform = localPlatform,
                     fingerprint = identity.fingerprint,
                     nonce = myNonce,
+                    accountName = localAccountName,
                 ),
             )
 
@@ -603,6 +705,7 @@ class WiFiLinkClient(
                 peerFingerprint = peerFp,
                 host = target.host,
                 port = target.port,
+                peerAccountName = hostHello.accountName,
                 tlsProtocol = tlsProtocol,
                 isScreenReceiving = authResult.hostScreenSharing,
                 remoteInputReady = authResult.hostRemoteControlReady,
@@ -656,7 +759,7 @@ class WiFiLinkClient(
                     delay(1_500L)
                     val now = System.currentTimeMillis()
                     if (now - lastPongMs > 5_000L) {
-                        closeSocket()
+                        closeSocketIfCurrent(socket, output)
                         break
                     }
                     pingSeq++
@@ -901,14 +1004,27 @@ class WiFiLinkClient(
                 wasAuthenticated = true,
             )
         } finally {
-            closeSocket()
+            closeSocketIfCurrent(socket, output)
         }
     }
 
-    private fun closeSocket() {
-        runCatching { activeOutput?.close() }
-        runCatching { activeSocket?.close() }
+    private fun closeSocketIfCurrent(socket: SSLSocket, output: DataOutputStream) {
+        if (activeSocket === socket) {
+            activeSocket = null
+        }
+        if (activeOutput === output) {
+            activeOutput = null
+        }
+        runCatching { output.close() }
+        runCatching { socket.close() }
+    }
+
+    private fun closeActiveSocket() {
+        val currentOut = activeOutput
+        val currentSocket = activeSocket
         activeOutput = null
         activeSocket = null
+        runCatching { currentOut?.close() }
+        runCatching { currentSocket?.close() }
     }
 }

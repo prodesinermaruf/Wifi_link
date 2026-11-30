@@ -316,18 +316,16 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 4 || h < 4) return true
-        val stepX = (w / 4).coerceAtLeast(1)
-        val stepY = (h / 4).coerceAtLeast(1)
-        var nonBlackSamples = 0
+        val stepX = (w / 8).coerceAtLeast(1)
+        val stepY = (h / 8).coerceAtLeast(1)
         var y = stepY / 2
         while (y < h) {
             var x = stepX / 2
             while (x < w) {
                 val c = bitmap.getPixel(x, y)
                 val maxChannel = maxOf(Color.red(c), Color.green(c), Color.blue(c))
-                if (maxChannel > 10) {
-                    nonBlackSamples++
-                    if (nonBlackSamples >= 2) return false
+                if (maxChannel > 4) {
+                    return false
                 }
                 x += stepX
             }
@@ -394,6 +392,16 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun hasDescendantText(node: AccessibilityNodeInfo): Boolean {
+        val count = node.childCount.coerceAtMost(8)
+        for (i in 0 until count) {
+            val child = node.getChild(i) ?: continue
+            if (!child.text.isNullOrBlank()) return true
+            if (child.childCount > 0 && hasDescendantText(child)) return true
+        }
+        return false
+    }
+
     private fun collectNodeVisuals(
         node: AccessibilityNodeInfo,
         depth: Int,
@@ -404,14 +412,19 @@ class RemoteInputAccessibilityService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() > 2 && rect.height() > 2) {
-                val label = node.text?.toString()?.takeIf { it.isNotBlank() }
+                val rawLabel = node.text?.toString()?.takeIf { it.isNotBlank() }
                     ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
                     ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         node.hintText?.toString()?.takeIf { it.isNotBlank() }
                     } else {
                         null
                     }
-                if (label != null || node.isClickable || node.isEditable || node.isScrollable || depth in 1..4) {
+                val label = if (node.text.isNullOrBlank() && node.childCount > 0 && hasDescendantText(node)) {
+                    null
+                } else {
+                    rawLabel
+                }
+                if (label != null || node.isClickable || node.isEditable) {
                     out += AccessibilityNodeVisual(
                         boundsInScreen = rect,
                         label = label,

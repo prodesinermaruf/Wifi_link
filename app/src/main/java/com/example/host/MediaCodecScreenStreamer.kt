@@ -40,6 +40,9 @@ class MediaCodecScreenStreamer(
     @Volatile
     private var cachedCodecConfig: VideoFramePacket? = null
 
+    @Volatile
+    private var cachedKeyFrame: VideoFramePacket? = null
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             stop()
@@ -67,6 +70,7 @@ class MediaCodecScreenStreamer(
 
     fun requestKeyFrame() {
         cachedCodecConfig?.let(onEncodedFrame)
+        cachedKeyFrame?.let(onEncodedFrame)
         runCatching {
             val params = Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
@@ -99,6 +103,8 @@ class MediaCodecScreenStreamer(
     private fun reconfigureDimensions(newWidth: Int, newHeight: Int) {
         if (!running.get()) return
         stopEncoderAndDisplayOnly()
+        cachedCodecConfig = null
+        cachedKeyFrame = null
         streamWidth = alignEven(newWidth)
         streamHeight = alignEven(newHeight)
         startEncoderAndDisplay()
@@ -177,6 +183,9 @@ class MediaCodecScreenStreamer(
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                         cachedCodecConfig = packet
                     }
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                        cachedKeyFrame = packet
+                    }
                     onEncodedFrame(packet)
                 }
                 runCatching { codec.releaseOutputBuffer(index, false) }
@@ -199,6 +208,8 @@ class MediaCodecScreenStreamer(
 
     fun stop() {
         if (!running.getAndSet(false)) return
+        cachedCodecConfig = null
+        cachedKeyFrame = null
         stopEncoderAndDisplayOnly()
         runCatching { mediaProjection.unregisterCallback(projectionCallback) }
         runCatching { handlerThread?.quitSafely() }

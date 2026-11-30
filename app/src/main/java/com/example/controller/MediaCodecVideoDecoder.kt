@@ -36,18 +36,21 @@ class MediaCodecVideoDecoder(
 
     fun detachSurface() {
         outputSurface = null
-        stop()
+        stop(clearBufferedCsd = false)
     }
 
     fun enqueueFrame(packet: VideoFramePacket) {
-        if (!running.get()) return
-        if ((packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+        val isCodecConfig = (packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+        if (isCodecConfig) {
             cachedCsdPacket = packet
         }
         if (frameQueue.remainingCapacity() == 0) {
             frameQueue.poll()
         }
         frameQueue.offer(packet)
+        if (outputSurface != null && !running.get()) {
+            startIfNeeded()
+        }
     }
 
     private fun startIfNeeded() {
@@ -92,6 +95,7 @@ class MediaCodecVideoDecoder(
                 val surface = outputSurface ?: continue
                 val isCodecConfig = (packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 val isKeyFrame = (packet.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                val hasEmbeddedSps = !isCodecConfig && isKeyFrame && containsAnnexBSps(packet.data)
 
                 if (decoder == null ||
                     (packet.width > 0 && packet.height > 0 &&
@@ -100,9 +104,9 @@ class MediaCodecVideoDecoder(
                     val targetW = packet.width.takeIf { it > 0 } ?: configuredWidth.coerceAtLeast(720)
                     val targetH = packet.height.takeIf { it > 0 } ?: configuredHeight.coerceAtLeast(1280)
                     recreateDecoder(surface, targetW, targetH)
-                    if (!isCodecConfig) {
+                    if (!isCodecConfig && !hasEmbeddedSps) {
                         val csd = cachedCsdPacket
-                        if (csd != null && csd.width == targetW && csd.height == targetH) {
+                        if (csd != null && (csd.width <= 0 || (csd.width == targetW && csd.height == targetH))) {
                             decoder?.let { codec ->
                                 if (queuePacketToCodec(codec, csd)) {
                                     hasConfiguredCsd = true
@@ -124,15 +128,19 @@ class MediaCodecVideoDecoder(
                 }
 
                 if (!hasConfiguredCsd) {
-                    val csd = cachedCsdPacket
-                    if (csd != null && csd.width == configuredWidth && csd.height == configuredHeight) {
-                        if (queuePacketToCodec(codec, csd)) {
-                            hasConfiguredCsd = true
+                    if (hasEmbeddedSps) {
+                        hasConfiguredCsd = true
+                    } else {
+                        val csd = cachedCsdPacket
+                        if (csd != null && (csd.width <= 0 || (csd.width == configuredWidth && csd.height == configuredHeight))) {
+                            if (queuePacketToCodec(codec, csd)) {
+                                hasConfiguredCsd = true
+                            }
                         }
-                    }
-                    if (!hasConfiguredCsd) {
-                        requestKeyframeThrottled()
-                        continue
+                        if (!hasConfiguredCsd) {
+                            requestKeyframeThrottled()
+                            continue
+                        }
                     }
                 }
 
@@ -162,6 +170,7 @@ class MediaCodecVideoDecoder(
         } catch (_: Exception) {
             requestKeyframeThrottled()
         } finally {
+            running.set(false)
             releaseDecoder()
         }
     }
@@ -175,14 +184,24 @@ class MediaCodecVideoDecoder(
         reportedFirstFrame = false
         onResolutionChanged(width, height)
 
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        val lowLatencyFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
         }
         val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        codec.configure(format, surface, null, 0)
+        try {
+            codec.configure(lowLatencyFormat, surface, null, 0)
+        } catch (_: Exception) {
+            runCatching { codec.release() }
+            val fallbackCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val basicFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            fallbackCodec.configure(basicFormat, surface, null, 0)
+            fallbackCodec.start()
+            decoder = fallbackCodec
+            return
+        }
         codec.start()
         decoder = codec
     }
@@ -194,11 +213,38 @@ class MediaCodecVideoDecoder(
         runCatching { current?.release() }
     }
 
-    fun stop() {
+    fun stop(clearBufferedCsd: Boolean = true) {
         running.set(false)
         frameQueue.clear()
+        if (clearBufferedCsd) {
+            cachedCsdPacket = null
+        }
         runCatching { workerThread?.join(300) }
         workerThread = null
         releaseDecoder()
+    }
+
+    companion object {
+        fun containsAnnexBSps(data: ByteArray): Boolean {
+            if (data.size < 5) return false
+            var i = 0
+            while (i <= data.size - 4) {
+                if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
+                    val nalStart = when {
+                        data[i + 2] == 1.toByte() -> i + 3
+                        i <= data.size - 5 && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> i + 4
+                        else -> -1
+                    }
+                    if (nalStart in 0 until data.size) {
+                        val nalType = data[nalStart].toInt() and 0x1F
+                        if (nalType == 7) return true
+                        i = nalStart + 1
+                        continue
+                    }
+                }
+                i++
+            }
+            return false
+        }
     }
 }

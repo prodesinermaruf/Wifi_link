@@ -421,6 +421,32 @@ object DeviceManagementHelper {
                 }
             }
 
+            RemoteFileAction.CREATE_FOLDER -> {
+                val cleanName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (target.exists() && target.isDirectory && cleanName.isNotEmpty() && cleanName != "." && cleanName != "..") {
+                    val newDir = File(target, cleanName)
+                    if (!newDir.exists()) {
+                        runCatching { newDir.mkdirs() }
+                    }
+                }
+                listFiles(context, relFromRoot(root, target)) to null
+            }
+
+            RemoteFileAction.CREATE_NOTE -> {
+                val cleanName = request.argument.orEmpty().substringBefore('\n').trim()
+                    .replace('/', '_').replace('\\', '_')
+                    .ifBlank { "note_${System.currentTimeMillis()}.txt" }
+                val finalName = if (cleanName.endsWith(".txt", ignoreCase = true)) cleanName else "$cleanName.txt"
+                if (target.exists() && target.isDirectory) {
+                    val noteFile = File(target, finalName)
+                    if (!noteFile.exists()) {
+                        val content = request.destinationPath ?: ""
+                        runCatching { noteFile.writeText(content) }
+                    }
+                }
+                listFiles(context, relFromRoot(root, target)) to null
+            }
+
             RemoteFileAction.RENAME -> {
                 val parentPath = parentRel(root, target)
                 val newName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
@@ -549,6 +575,46 @@ object DeviceManagementHelper {
                     }
                     listFiles(context, parentPath, treeUri.toString()) to preview
                 }
+            }
+
+            RemoteFileAction.CREATE_FOLDER -> {
+                val cleanName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (target.isDirectory && cleanName.isNotEmpty()) {
+                    val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+                    runCatching {
+                        DocumentsContract.createDocument(
+                            context.contentResolver,
+                            dirUri,
+                            DocumentsContract.Document.MIME_TYPE_DIR,
+                            cleanName,
+                        )
+                    }
+                }
+                listFiles(context, request.relativePath.trim('/'), treeUri.toString()) to null
+            }
+
+            RemoteFileAction.CREATE_NOTE -> {
+                val cleanName = request.argument.orEmpty().substringBefore('\n').trim()
+                    .replace('/', '_').replace('\\', '_')
+                    .ifBlank { "note_${System.currentTimeMillis()}.txt" }
+                val finalName = if (cleanName.endsWith(".txt", ignoreCase = true)) cleanName else "$cleanName.txt"
+                if (target.isDirectory) {
+                    val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+                    runCatching {
+                        val created = DocumentsContract.createDocument(
+                            context.contentResolver,
+                            dirUri,
+                            "text/plain",
+                            finalName,
+                        )
+                        if (created != null && !request.destinationPath.isNullOrEmpty()) {
+                            context.contentResolver.openOutputStream(created)?.use {
+                                it.write(request.destinationPath.toByteArray(Charsets.UTF_8))
+                            }
+                        }
+                    }
+                }
+                listFiles(context, request.relativePath.trim('/'), treeUri.toString()) to null
             }
 
             RemoteFileAction.RENAME -> {

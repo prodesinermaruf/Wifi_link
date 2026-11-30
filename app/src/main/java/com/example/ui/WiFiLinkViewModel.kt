@@ -23,6 +23,8 @@ import com.example.core.model.FileTransferProgress
 import com.example.core.model.IncomingPairingRequest
 import com.example.core.model.InstalledAppSummary
 import com.example.core.model.LiveSpeedState
+import com.example.core.model.ManualTargetParseResult
+import com.example.core.model.ManualTargetParser
 import com.example.core.model.NetworkDiagnosticsInfo
 import com.example.core.model.NetworkReadiness
 import com.example.core.model.PairingQrPayload
@@ -69,6 +71,9 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     val identity: StateFlow<DeviceCryptoIdentity?> = _identity.asStateFlow()
 
     val currentUser: StateFlow<AuthenticatedUser?> = container.authRepository.currentUser
+
+    val savedAccounts: StateFlow<List<AuthenticatedUser>> = container.authRepository.savedAccounts
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val accountRole: StateFlow<AccountRole> = currentUser
         .map { it?.role ?: AccountRole.LOGGED_OUT }
@@ -197,6 +202,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     val hostPort: StateFlow<Int?> = container.server.listeningPort
     val hostActiveClient: StateFlow<HostSessionInfo?> = container.server.activeClient
+    val hostConnectedClients: StateFlow<List<HostSessionInfo>> = container.server.connectedClients
     val incomingPairingRequest: StateFlow<IncomingPairingRequest?> = container.server.pendingPairing
     val isSharingScreen: StateFlow<Boolean> = HostForegroundService.isSharingScreen
     val isStreamingAudio: StateFlow<Boolean> = HostForegroundService.isStreamingAudio
@@ -335,7 +341,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                 if (tick % 6 == 0) {
                     _localBatteryPercent.value = DeviceManagementHelper.readBatteryPercent(appContext)
                 }
-                if (hostActiveClient.value != null || hostDiscoverable.value) {
+                if (hostConnectedClients.value.isNotEmpty() || hostDiscoverable.value) {
                     val hasUsageAccess = permissionSummary.value
                         .stateFor(WiFiLinkPermissionKind.USAGE_STATS)?.isGranted == true
                     container.activeAppMonitor.pollUsageStatsIfPermitted(
@@ -554,6 +560,55 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun switchSavedAccount(username: String) {
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authError.value = null
+            _authNotice.value = null
+            val previous = currentUser.value
+            when (val res = container.authRepository.switchToSavedAccount(username)) {
+                is AuthResult.Success -> {
+                    val next = res.user
+                    if (previous?.username != next.username) {
+                        if (next.canAccessRemoteControl) {
+                            container.remoteAudioEngine.resetRemoteSession()
+                            container.client.disconnect("Switched account", clearTarget = false)
+                            container.resetControllerReconnectStateForAccountSwitch()
+                            if (networkReadiness.value.isWifiOrLanConnected) {
+                                container.nsdDiscoveryManager.triggerScanBurst()
+                            }
+                        } else {
+                            stopControllerSessionsOnly("Switched to Normal Account")
+                        }
+                    }
+                    _authNotice.value = if (next.canAccessRemoteControl) {
+                        "Switched to ${next.username} (Advanced Account)."
+                    } else {
+                        "Switched to ${next.username} (Normal Account)."
+                    }
+                }
+                is AuthResult.Error -> {
+                    _authError.value = res.message
+                }
+            }
+            _authBusy.value = false
+        }
+    }
+
+    fun deleteSavedAccount(username: String) {
+        viewModelScope.launch {
+            val wasActive = currentUser.value?.username.equals(username.trim(), ignoreCase = true)
+            container.authRepository.deleteSavedAccount(username)
+            if (wasActive) {
+                _remoteWorkspaceActive.value = false
+                container.clearManualDisconnects()
+                stopControllerSessionsOnly("Active account removed")
+            }
+            _authError.value = null
+            _authNotice.value = "Removed saved account \"${username.trim()}\"."
+        }
+    }
+
     fun logout() {
         _remoteWorkspaceActive.value = false
         container.clearManualDisconnects()
@@ -631,31 +686,42 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                 pinCode = payload.pin,
                 trustDuration = trustDuration,
             ),
+            localAccountName = currentUser.value?.username,
         )
         return true
     }
 
     fun connectManual(host: String, port: Int, pinCode: String?, trustDuration: TrustDuration) {
         if (!isAdvancedAuthorized()) return
-        val id = _identity.value ?: return
-        val prefs = preferences.value
-        val plat = container.lanNetworkMonitor.detectLocalPlatform()
-        container.client.connect(
-            identity = id,
-            localDeviceName = prefs.deviceName,
-            localPlatform = plat,
-            qualityPreset = prefs.streamQualityPreset,
-            target = WiFiLinkClient.TargetSpec(
-                peerId = null,
-                peerName = host,
-                platform = DevicePlatform.DESKTOP,
-                host = host.trim(),
-                port = port,
-                expectedFingerprint = null,
-                pinCode = pinCode?.trim()?.takeIf { it.length == 6 },
-                trustDuration = trustDuration,
-            ),
-        )
+        when (val parsed = ManualTargetParser.parse(host, port.toString())) {
+            is ManualTargetParseResult.QrUri -> {
+                connectFromQr(parsed.rawUri, trustDuration)
+                return
+            }
+            is ManualTargetParseResult.HostPort -> {
+                val id = _identity.value ?: return
+                val prefs = preferences.value
+                val plat = container.lanNetworkMonitor.detectLocalPlatform()
+                container.client.connect(
+                    identity = id,
+                    localDeviceName = prefs.deviceName,
+                    localPlatform = plat,
+                    qualityPreset = prefs.streamQualityPreset,
+                    target = WiFiLinkClient.TargetSpec(
+                        peerId = null,
+                        peerName = parsed.host,
+                        platform = DevicePlatform.DESKTOP,
+                        host = parsed.host,
+                        port = parsed.port,
+                        expectedFingerprint = null,
+                        pinCode = pinCode?.trim()?.takeIf { it.length == 6 },
+                        trustDuration = trustDuration,
+                    ),
+                    localAccountName = currentUser.value?.username,
+                )
+            }
+            ManualTargetParseResult.Invalid -> Unit
+        }
     }
 
     fun submitPairingPin(pinCode: String, trustDuration: TrustDuration) {
@@ -670,6 +736,7 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
             qualityPreset = prefs.streamQualityPreset,
             pinCode = pinCode,
             trustDuration = trustDuration,
+            localAccountName = currentUser.value?.username,
         )
     }
 
@@ -679,7 +746,13 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         val prefs = preferences.value
         val plat = container.lanNetworkMonitor.detectLocalPlatform()
         recheckPermissions()
-        container.client.reconnectNow(id, prefs.deviceName, plat, prefs.streamQualityPreset)
+        container.client.reconnectNow(
+            identity = id,
+            localDeviceName = prefs.deviceName,
+            localPlatform = plat,
+            qualityPreset = prefs.streamQualityPreset,
+            localAccountName = currentUser.value?.username,
+        )
     }
 
     fun disconnectController() {
@@ -745,12 +818,16 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun disconnectHostClient(peerId: String) {
+        container.server.disconnectClient(peerId, "Disconnected by Host", revoked = false)
+    }
+
     fun revokePeer(peerId: String) {
         if (!isAdvancedAuthorized()) return
         viewModelScope.launch {
             container.trustedPeerRepository.revokePeer(peerId)
-            if (container.server.activeClient.value?.controllerPeerId == peerId) {
-                container.server.disconnectActiveClient("Trust access revoked by Host", revoked = true)
+            if (container.server.connectedClients.value.any { it.controllerPeerId == peerId }) {
+                container.server.disconnectClient(peerId, "Trust access revoked by Host", revoked = true)
             }
         }
     }

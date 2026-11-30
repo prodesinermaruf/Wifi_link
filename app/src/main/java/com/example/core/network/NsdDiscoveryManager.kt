@@ -5,13 +5,20 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import com.example.core.model.ControlMessage
 import com.example.core.model.DevicePlatform
 import com.example.core.model.DiscoveredPeer
 import com.example.core.model.WireCodec
+import com.example.core.model.WirePacket
+import com.example.core.security.CryptoIdentityManager
+import com.example.core.security.DeviceCryptoIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,22 +27,39 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
+import java.net.Socket
+import java.net.URL
 import java.util.concurrent.Executors
+import javax.net.ssl.SSLSocket
 
 @Serializable
 private data class UdpBeaconPayload(
     val peerId: String,
     val deviceName: String,
-    val platform: DevicePlatform,
-    val port: Int,
-    val fingerprint: String,
+    val platform: DevicePlatform = DevicePlatform.ANDROID_PHONE,
+    val port: Int = 49152,
+    val fingerprint: String = "",
 )
 
 class NsdDiscoveryManager(
@@ -45,9 +69,45 @@ class NsdDiscoveryManager(
     companion object {
         const val SERVICE_TYPE = "_wifilink._tcp."
         const val DISCOVERY_UDP_PORT = 47899
+        const val MULTICAST_GROUP = "239.255.87.76"
+        const val DEFAULT_TLS_PORT = 49152
+        const val HOST_HTTP_PORT = 3000
         private const val BEACON_PREFIX = "WL1|"
         private const val PROBE_PAYLOAD = "WL1_PROBE"
-        private const val PEER_STALE_MS = 20_000L
+        private const val PEER_STALE_MS = 22_000L
+        private const val TCP_SWEEP_CONNECT_TIMEOUT_MS = 220
+        private const val HTTP_BOOTSTRAP_TIMEOUT_MS = 450
+        private const val TLS_PROBE_TIMEOUT_MS = 1_200
+
+        private val PRIORITY_GATEWAYS = listOf(
+            "192.168.43.1",
+            "192.168.49.1",
+            "172.20.10.1",
+        )
+
+        internal fun parseBeaconMessage(
+            rawMessage: String,
+            senderHost: String,
+            localPeerId: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ): DiscoveredPeer? {
+            if (!rawMessage.startsWith(BEACON_PREFIX)) return null
+            val jsonStr = rawMessage.removePrefix(BEACON_PREFIX).trim()
+            val payload = runCatching {
+                WireCodec.json.decodeFromString(UdpBeaconPayload.serializer(), jsonStr)
+            }.getOrNull() ?: return null
+            if (payload.peerId.isBlank() || payload.peerId == localPeerId) return null
+            if (payload.port !in 1..65535) return null
+            return DiscoveredPeer(
+                peerId = payload.peerId,
+                deviceName = payload.deviceName.ifBlank { "WiFiLink Device" },
+                platform = payload.platform,
+                host = senderHost,
+                port = payload.port,
+                fingerprint = payload.fingerprint,
+                lastSeenMs = nowMs,
+            )
+        }
     }
 
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -73,9 +133,32 @@ class NsdDiscoveryManager(
     @Volatile
     private var advertisedBeacon: UdpBeaconPayload? = null
     private var udpBeaconJob: Job? = null
-    private var udpBeaconSocket: DatagramSocket? = null
+    private var udpBeaconSocket: MulticastSocket? = null
     private var udpScannerJob: Job? = null
     private var udpProbeSocket: DatagramSocket? = null
+    private var subnetSweepJob: Job? = null
+
+    @Volatile
+    private var lastSubnetSweepMs: Long = 0L
+
+    @Volatile
+    private var tlsCryptoManager: CryptoIdentityManager? = null
+
+    @Volatile
+    private var localDeviceNameProvider: () -> String = { "WiFiLink Android" }
+
+    @Volatile
+    private var localIdentityProvider: (suspend () -> DeviceCryptoIdentity)? = null
+
+    fun configureTlsProber(
+        cryptoManager: CryptoIdentityManager,
+        deviceNameProvider: () -> String,
+        identityProvider: suspend () -> DeviceCryptoIdentity,
+    ) {
+        this.tlsCryptoManager = cryptoManager
+        this.localDeviceNameProvider = deviceNameProvider
+        this.localIdentityProvider = identityProvider
+    }
 
     fun startDiscovery() {
         val wasDiscovering = _isDiscovering.value
@@ -83,6 +166,7 @@ class NsdDiscoveryManager(
         acquireMulticastLock()
         ensureUdpBeaconListener()
         ensureUdpScannerRunning()
+        scheduleSubnetSweep(force = _peers.value.isEmpty())
 
         if (wasDiscovering && discoveryListener != null) {
             triggerScanBurst()
@@ -115,7 +199,7 @@ class NsdDiscoveryManager(
             }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                // UDP scanner continues functioning on Hotspot & Wi-Fi even if NSD fails
+                // UDP & TLS subnet sweepers continue functioning on Hotspot & Wi-Fi even if NSD fails
                 discoveryListener = null
             }
 
@@ -137,6 +221,7 @@ class NsdDiscoveryManager(
         scope.launch {
             sendUdpProbeBurst()
         }
+        scheduleSubnetSweep(force = true)
     }
 
     fun stopDiscovery() {
@@ -147,6 +232,8 @@ class NsdDiscoveryManager(
         }
         udpScannerJob?.cancel()
         udpScannerJob = null
+        subnetSweepJob?.cancel()
+        subnetSweepJob = null
         runCatching { udpProbeSocket?.close() }
         udpProbeSocket = null
         _isDiscovering.value = false
@@ -221,13 +308,14 @@ class NsdDiscoveryManager(
         if (udpBeaconJob?.isActive == true) return
         udpBeaconJob = scope.launch {
             val socket = runCatching {
-                DatagramSocket(null).apply {
+                MulticastSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
                     soTimeout = 1_500
                     bind(InetSocketAddress(DISCOVERY_UDP_PORT))
                 }
             }.getOrNull() ?: return@launch
+            joinDiscoveryMulticastGroup(socket)
             udpBeaconSocket = socket
 
             // Periodic broadcaster coroutine when advertising is active
@@ -256,7 +344,7 @@ class NsdDiscoveryManager(
                             sendUdpBeaconTo(socket, beacon, packet.address, packet.port)
                         }
                     } else if (msg.startsWith(BEACON_PREFIX)) {
-                        handleUdpBeaconMessage(msg.removePrefix(BEACON_PREFIX), senderIp)
+                        handleUdpBeaconMessage(msg, senderIp)
                     }
                 }
             } finally {
@@ -264,6 +352,26 @@ class NsdDiscoveryManager(
                 runCatching { socket.close() }
                 if (udpBeaconSocket == socket) udpBeaconSocket = null
             }
+        }
+    }
+
+    private fun joinDiscoveryMulticastGroup(socket: MulticastSocket) {
+        val group = runCatching { InetAddress.getByName(MULTICAST_GROUP) }.getOrNull() ?: return
+        var joinedAny = false
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (iface in interfaces) {
+                if (!iface.isUp || iface.isLoopback || !iface.supportsMulticast()) continue
+                val ok = runCatching {
+                    socket.joinGroup(InetSocketAddress(group, DISCOVERY_UDP_PORT), iface)
+                    true
+                }.getOrDefault(false)
+                if (ok) joinedAny = true
+            }
+        }
+        if (!joinedAny) {
+            @Suppress("DEPRECATION")
+            runCatching { socket.joinGroup(group) }
         }
     }
 
@@ -290,7 +398,7 @@ class NsdDiscoveryManager(
                     val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
                     val senderIp = pkt.address?.hostAddress ?: continue
                     if (msg.startsWith(BEACON_PREFIX)) {
-                        handleUdpBeaconMessage(msg.removePrefix(BEACON_PREFIX), senderIp)
+                        handleUdpBeaconMessage(msg, senderIp)
                     }
                 }
             }
@@ -298,6 +406,9 @@ class NsdDiscoveryManager(
             try {
                 while (isActive && _isDiscovering.value) {
                     sendUdpProbeBurst(probeSock)
+                    if (_peers.value.isEmpty() && System.currentTimeMillis() - lastSubnetSweepMs >= 8_000L) {
+                        scheduleSubnetSweep(force = false)
+                    }
                     pruneStalePeers()
                     delay(3_000L)
                 }
@@ -309,6 +420,204 @@ class NsdDiscoveryManager(
         }
     }
 
+    private fun scheduleSubnetSweep(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (subnetSweepJob?.isActive == true) return
+        if (!force && now - lastSubnetSweepMs < 6_000L) return
+        lastSubnetSweepMs = now
+        subnetSweepJob = scope.launch {
+            runCatching { sweepSubnetPeers() }
+        }
+    }
+
+    private suspend fun sweepSubnetPeers() = coroutineScope {
+        val lanIfaces = LanNetworkMonitor.findAllLanIpv4Interfaces()
+        if (lanIfaces.isEmpty()) return@coroutineScope
+        val ownIps = lanIfaces.map { it.ipv4 }.toSet()
+
+        val priorityTargets = linkedSetOf<String>()
+        val subnetTargets = linkedSetOf<String>()
+
+        for (gw in PRIORITY_GATEWAYS) {
+            if (gw !in ownIps) priorityTargets += gw
+        }
+        for (info in lanIfaces) {
+            val parts = info.ipv4.split('.')
+            if (parts.size != 4) continue
+            if (parts[0] == "169" && parts[1] == "254") continue
+            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+            val gw = "$prefix.1"
+            if (gw !in ownIps) priorityTargets += gw
+            for (hostOctet in 1..254) {
+                val candidate = "$prefix.$hostOctet"
+                if (candidate !in ownIps && candidate !in priorityTargets) {
+                    subnetTargets += candidate
+                }
+            }
+        }
+
+        val orderedHosts = priorityTargets.toList() + subnetTargets.toList()
+        if (orderedHosts.isEmpty()) return@coroutineScope
+
+        // Probe priority gateways immediately for both TLS 49152 and HTTP 3000
+        for (gw in priorityTargets) {
+            if (!isActive || !_isDiscovering.value) return@coroutineScope
+            if (probeSingleHost(gw, checkHttpBootstrap = true)) {
+                return@coroutineScope
+            }
+        }
+
+        val sem = Semaphore(48)
+        val openTlsHosts = subnetTargets.map { host ->
+            async {
+                if (!isActive || !_isDiscovering.value) return@async null
+                sem.withPermit {
+                    if (isTcpPortOpen(host, DEFAULT_TLS_PORT, TCP_SWEEP_CONNECT_TIMEOUT_MS)) host else null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        for (host in openTlsHosts) {
+            if (!isActive || !_isDiscovering.value) break
+            probeTlsHelloPeer(host, DEFAULT_TLS_PORT)
+        }
+
+        // If TLS port isn't open anywhere yet, scan :3000 HTTP dashboard so PCs on Express UI are still found
+        if (openTlsHosts.isEmpty() && _peers.value.isEmpty() && isActive && _isDiscovering.value) {
+            val httpHosts = subnetTargets.map { host ->
+                async {
+                    if (!isActive || !_isDiscovering.value) return@async null
+                    sem.withPermit {
+                        if (isTcpPortOpen(host, HOST_HTTP_PORT, 160)) host else null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+            for (host in httpHosts) {
+                if (!isActive || !_isDiscovering.value) break
+                probeHttpBootstrapPeer(host)
+            }
+        }
+    }
+
+    private suspend fun probeSingleHost(host: String, checkHttpBootstrap: Boolean): Boolean {
+        if (isTcpPortOpen(host, DEFAULT_TLS_PORT, 280)) {
+            if (probeTlsHelloPeer(host, DEFAULT_TLS_PORT)) return true
+        }
+        if (checkHttpBootstrap && isTcpPortOpen(host, HOST_HTTP_PORT, 240)) {
+            return probeHttpBootstrapPeer(host)
+        }
+        return false
+    }
+
+    private fun isTcpPortOpen(host: String, port: Int, timeoutMs: Int): Boolean {
+        val sock = Socket()
+        return try {
+            sock.connect(InetSocketAddress(host, port), timeoutMs)
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { sock.close() }
+        }
+    }
+
+    private suspend fun probeTlsHelloPeer(host: String, port: Int): Boolean {
+        val crypto = tlsCryptoManager ?: return false
+        val idProvider = localIdentityProvider ?: return false
+        val identity = runCatching { idProvider() }.getOrNull() ?: return false
+        if (identity.peerId == localPeerIdProvider() && host in ownLocalIps()) {
+            // Normal case on local loopback/self; still proceed unless remote matches own peerId
+        }
+
+        var observedFp = ""
+        val sslContext = crypto.createTlsContext(
+            identity = identity,
+            expectedPeerFingerprint = null,
+            onPeerCertificateObserved = { _, fp -> observedFp = fp },
+        )
+        val socket = runCatching {
+            (sslContext.socketFactory.createSocket() as SSLSocket).apply {
+                connect(InetSocketAddress(host, port), 500)
+                tcpNoDelay = true
+                soTimeout = TLS_PROBE_TIMEOUT_MS
+                startHandshake()
+            }
+        }.getOrNull() ?: return false
+
+        return try {
+            val input = DataInputStream(BufferedInputStream(socket.inputStream))
+            val output = DataOutputStream(BufferedOutputStream(socket.outputStream))
+            WireCodec.writeControl(
+                output,
+                ControlMessage.Hello(
+                    peerId = identity.peerId,
+                    deviceName = localDeviceNameProvider(),
+                    platform = DevicePlatform.ANDROID_PHONE,
+                    fingerprint = identity.fingerprint,
+                    nonce = crypto.generateNonceBase64(),
+                ),
+            )
+            val pkt = WireCodec.readPacket(input) as? WirePacket.Control ?: return false
+            val hello = pkt.message as? ControlMessage.Hello ?: return false
+            if (hello.peerId.isBlank() || hello.peerId == localPeerIdProvider()) return false
+            upsertDiscoveredPeer(
+                DiscoveredPeer(
+                    peerId = hello.peerId,
+                    deviceName = hello.deviceName.ifBlank { "WiFiLink Device" },
+                    platform = hello.platform,
+                    host = host,
+                    port = port,
+                    fingerprint = observedFp.ifBlank { hello.fingerprint },
+                    lastSeenMs = System.currentTimeMillis(),
+                ),
+            )
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun probeHttpBootstrapPeer(host: String): Boolean {
+        return runCatching {
+            val conn = (URL("http://$host:$HOST_HTTP_PORT/api/bootstrap").openConnection() as HttpURLConnection).apply {
+                connectTimeout = HTTP_BOOTSTRAP_TIMEOUT_MS
+                readTimeout = HTTP_BOOTSTRAP_TIMEOUT_MS
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return false
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val root = WireCodec.json.parseToJsonElement(body).jsonObject
+            val idObj = root["identity"]?.jsonObject ?: return false
+            val peerId = idObj["peerId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return false
+            if (peerId == localPeerIdProvider()) return false
+            val deviceName = idObj["deviceName"]?.jsonPrimitive?.content?.ifBlank { "WiFiLink PC" } ?: "WiFiLink PC"
+            val fingerprint = idObj["fingerprint"]?.jsonPrimitive?.content.orEmpty()
+            val hostState = root["hostState"]?.jsonObject
+            val discoverable = hostState?.get("discoverable")?.jsonPrimitive?.booleanOrNull == true
+            val tlsPort = hostState?.get("port")?.jsonPrimitive?.intOrNull?.takeIf { it in 1..65535 }
+            val resolvedPort = if (discoverable && tlsPort != null) tlsPort else HOST_HTTP_PORT
+            upsertDiscoveredPeer(
+                DiscoveredPeer(
+                    peerId = peerId,
+                    deviceName = deviceName,
+                    platform = DevicePlatform.DESKTOP,
+                    host = host,
+                    port = resolvedPort,
+                    fingerprint = fingerprint,
+                    lastSeenMs = System.currentTimeMillis(),
+                ),
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     private fun stopUdpBeaconIfIdle() {
         if (_isAdvertising.value || _isDiscovering.value) return
         udpBeaconJob?.cancel()
@@ -317,23 +626,30 @@ class NsdDiscoveryManager(
         udpBeaconSocket = null
     }
 
-    private fun sendUdpProbeBurst(existingSocket: DatagramSocket? = udpProbeSocket) {
-        val sock = existingSocket ?: return
-        val probeBytes = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
-        val targets = linkedSetOf<String>()
-        targets += "255.255.255.255"
+    private fun collectDiscoveryBroadcastTargets(includeGateways: Boolean): List<String> {
+        val targets = linkedSetOf(MULTICAST_GROUP, "255.255.255.255")
+        if (includeGateways) {
+            targets.addAll(PRIORITY_GATEWAYS)
+        }
         LanNetworkMonitor.findAllLanIpv4Interfaces().forEach { info ->
             info.broadcastIpv4?.let { targets += it }
-            // Also probe the hotspot / router .1 gateway directly in case AP blocks broadcast
-            val parts = info.ipv4.split('.')
-            if (parts.size == 4) {
-                val gateway = "${parts[0]}.${parts[1]}.${parts[2]}.1"
-                if (gateway != info.ipv4) {
-                    targets += gateway
+            if (includeGateways) {
+                val parts = info.ipv4.split('.')
+                if (parts.size == 4) {
+                    val gateway = "${parts[0]}.${parts[1]}.${parts[2]}.1"
+                    if (gateway != info.ipv4) {
+                        targets += gateway
+                    }
                 }
             }
         }
-        targets.forEach { host ->
+        return targets.toList()
+    }
+
+    private fun sendUdpProbeBurst(existingSocket: DatagramSocket? = udpProbeSocket) {
+        val sock = existingSocket ?: return
+        val probeBytes = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
+        collectDiscoveryBroadcastTargets(includeGateways = true).forEach { host ->
             runCatching {
                 val addr = InetAddress.getByName(host)
                 sock.send(DatagramPacket(probeBytes, probeBytes.size, addr, DISCOVERY_UDP_PORT))
@@ -342,11 +658,7 @@ class NsdDiscoveryManager(
     }
 
     private fun broadcastUdpBeacon(socket: DatagramSocket, beacon: UdpBeaconPayload) {
-        val targets = linkedSetOf("255.255.255.255")
-        LanNetworkMonitor.findAllLanIpv4Interfaces().forEach { info ->
-            info.broadcastIpv4?.let { targets += it }
-        }
-        targets.forEach { host ->
+        collectDiscoveryBroadcastTargets(includeGateways = false).forEach { host ->
             runCatching {
                 sendUdpBeaconTo(socket, beacon, InetAddress.getByName(host), DISCOVERY_UDP_PORT)
             }
@@ -366,22 +678,13 @@ class NsdDiscoveryManager(
         }
     }
 
-    private fun handleUdpBeaconMessage(jsonStr: String, senderHost: String) {
-        val payload = runCatching {
-            WireCodec.json.decodeFromString(UdpBeaconPayload.serializer(), jsonStr)
-        }.getOrNull() ?: return
-        if (payload.peerId.isBlank() || payload.peerId == localPeerIdProvider()) return
-        upsertDiscoveredPeer(
-            DiscoveredPeer(
-                peerId = payload.peerId,
-                deviceName = payload.deviceName.ifBlank { "WiFiLink Device" },
-                platform = payload.platform,
-                host = senderHost,
-                port = payload.port,
-                fingerprint = payload.fingerprint,
-                lastSeenMs = System.currentTimeMillis(),
-            ),
-        )
+    private fun ownLocalIps(): Set<String> =
+        LanNetworkMonitor.findAllLanIpv4Interfaces().mapTo(mutableSetOf()) { it.ipv4 }
+
+    private fun handleUdpBeaconMessage(rawMessage: String, senderHost: String) {
+        if (senderHost in ownLocalIps()) return
+        val peer = parseBeaconMessage(rawMessage, senderHost, localPeerIdProvider()) ?: return
+        upsertDiscoveredPeer(peer)
     }
 
     private fun pruneStalePeers() {
@@ -457,8 +760,34 @@ class NsdDiscoveryManager(
 
     private fun upsertDiscoveredPeer(discovered: DiscoveredPeer) {
         _peers.update { existing ->
-            val filtered = existing.filterNot { it.peerId == discovered.peerId }
-            (filtered + discovered).sortedBy { it.deviceName.lowercase() }
+            val existingSame = existing.firstOrNull {
+                it.peerId == discovered.peerId ||
+                    (it.host == discovered.host && it.port == discovered.port)
+            }
+            val merged = discovered.copy(
+                fingerprint = discovered.fingerprint.ifBlank { existingSame?.fingerprint.orEmpty() },
+                platform = if (discovered.platform == DevicePlatform.ANDROID_PHONE &&
+                    existingSame?.platform == DevicePlatform.DESKTOP
+                ) {
+                    DevicePlatform.DESKTOP
+                } else {
+                    discovered.platform
+                },
+                deviceName = if (discovered.deviceName.startsWith("WiFiLink-") &&
+                    existingSame != null &&
+                    !existingSame.deviceName.startsWith("WiFiLink-")
+                ) {
+                    existingSame.deviceName
+                } else {
+                    discovered.deviceName
+                },
+            )
+            val filtered = existing.filterNot {
+                it.peerId == discovered.peerId ||
+                    (it.host == discovered.host &&
+                        (it.port == discovered.port || it.port == HOST_HTTP_PORT || discovered.port == HOST_HTTP_PORT))
+            }
+            (filtered + merged).sortedBy { it.deviceName.lowercase() }
         }
     }
 
