@@ -36,6 +36,14 @@ enum class KeyEventAction {
 }
 
 @Serializable
+enum class TouchPointerAction {
+    DOWN,
+    MOVE,
+    UP,
+    CANCEL,
+}
+
+@Serializable
 sealed interface ControlMessage {
     @Serializable
     @SerialName("hello")
@@ -105,6 +113,8 @@ sealed interface ControlMessage {
         val rotation: Int = 0,
         val bitrateBps: Int = 0,
         val message: String? = null,
+        val isHostScreenOff: Boolean = false,
+        val isHostLocked: Boolean = false,
     ) : ControlMessage
 
     @Serializable
@@ -131,6 +141,16 @@ sealed interface ControlMessage {
         val yNorm: Float,
         val button: Int = 1, // 1=primary/left, 2=secondary/right, 3=middle
         val longPress: Boolean = false,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("input_touch")
+    data class InputTouch(
+        val action: TouchPointerAction,
+        val xNorm: Float,
+        val yNorm: Float,
+        val pointerId: Int = 0,
+        val eventTimeMs: Long = 0L,
     ) : ControlMessage
 
     @Serializable

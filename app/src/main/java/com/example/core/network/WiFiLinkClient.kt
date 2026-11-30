@@ -13,6 +13,7 @@ import com.example.core.model.FileTransferProgress
 import com.example.core.model.InstalledAppSummary
 import com.example.core.model.SessionMetrics
 import com.example.core.model.StreamQualityPreset
+import com.example.core.model.TouchPointerAction
 import com.example.core.model.TrustDuration
 import com.example.core.model.VideoFramePacket
 import com.example.core.model.WireCodec
@@ -24,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +92,7 @@ class WiFiLinkClient(
     private var activeSocket: SSLSocket? = null
     private var activeOutput: DataOutputStream? = null
     private var userRequestedDisconnect = false
+    private val commandChannel = Channel<ControlMessage>(Channel.UNLIMITED)
 
     private var onVideoFrameListener: ((VideoFramePacket) -> Unit)? = null
     private var onStreamStatusListener: ((ControlMessage.StreamStatus) -> Unit)? = null
@@ -195,12 +198,8 @@ class WiFiLinkClient(
     }
 
     fun sendCommand(message: ControlMessage) {
-        val out = activeOutput ?: return
-        scope.launch {
-            writeMutex.withLock {
-                runCatching { WireCodec.writeControl(out, message) }
-            }
-        }
+        if (activeOutput == null) return
+        commandChannel.trySend(message)
     }
 
     fun requestDownload(relativePath: String, displayFileName: String) {
@@ -618,6 +617,40 @@ class WiFiLinkClient(
             var bytesInWindow = 0L
             var lastStatsWindowMs = System.currentTimeMillis()
 
+            // Drain any stale queued commands from prior sessions before starting writer
+            while (commandChannel.tryReceive().isSuccess) {
+                // discard stale commands
+            }
+
+            val commandWriterJob = scope.launch {
+                var pending: ControlMessage? = null
+                while (isActive && !userRequestedDisconnect) {
+                    var current = pending ?: commandChannel.receive()
+                    pending = null
+                    // Coalesce consecutive buffered MOVE events while preserving DOWN/UP/Tap order
+                    while ((current is ControlMessage.InputTouch && current.action == TouchPointerAction.MOVE) ||
+                        current is ControlMessage.InputMove
+                    ) {
+                        val peeked = commandChannel.tryReceive().getOrNull() ?: break
+                        val canCoalesceTouch = current is ControlMessage.InputTouch &&
+                            peeked is ControlMessage.InputTouch &&
+                            peeked.action == TouchPointerAction.MOVE &&
+                            peeked.pointerId == current.pointerId
+                        val canCoalesceMove = current is ControlMessage.InputMove &&
+                            peeked is ControlMessage.InputMove
+                        if (canCoalesceTouch || canCoalesceMove) {
+                            current = peeked
+                        } else {
+                            pending = peeked
+                            break
+                        }
+                    }
+                    writeMutex.withLock {
+                        runCatching { WireCodec.writeControl(output, current) }
+                    }
+                }
+            }
+
             val heartbeatJob = scope.launch {
                 while (isActive && !userRequestedDisconnect) {
                     delay(1_500L)
@@ -841,6 +874,7 @@ class WiFiLinkClient(
                     runCatching { dl.destination.outputStream.close() }
                 }
                 incomingDownloads.clear()
+                commandWriterJob.cancel()
                 heartbeatJob.cancel()
                 connectionHistoryRecorder?.let { recorder ->
                     val endedAt = System.currentTimeMillis()

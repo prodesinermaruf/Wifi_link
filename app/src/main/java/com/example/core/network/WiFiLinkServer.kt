@@ -635,6 +635,7 @@ class WiFiLinkServer(
                             is ControlMessage.StreamControl -> onStreamControlRequested?.invoke(msg)
                             is ControlMessage.AudioStreamControl -> onAudioControlRequested?.invoke(msg)
                             is ControlMessage.InputTap,
+                            is ControlMessage.InputTouch,
                             is ControlMessage.InputMove,
                             is ControlMessage.InputDrag,
                             is ControlMessage.InputScroll,

@@ -2,16 +2,21 @@ package com.example.host
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -19,11 +24,13 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.core.model.ControlMessage
 import com.example.core.model.SystemActionType
+import com.example.core.model.TouchPointerAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
+import kotlin.math.hypot
 
 @Suppress("DEPRECATION")
 internal fun wakeDeviceScreen(context: Context) {
@@ -104,8 +111,23 @@ class RemoteInputAccessibilityService : AccessibilityService() {
 
     private var reusableScaledBitmap: Bitmap? = null
     private var reusableTreeBitmap: Bitmap? = null
-    private val reusableBaos = ByteArrayOutputStream(48 * 1024)
+    private val reusableBaos = ByteArrayOutputStream(64 * 1024)
     private val fastScalePaint = Paint().apply { isFilterBitmap = false }
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Live continuous touch state machine (runs exclusively on mainHandler)
+    private var liveStroke: GestureDescription.StrokeDescription? = null
+    private var gestureInFlight: Boolean = false
+    private var isFingerDown: Boolean = false
+    private var gestureStartedAtMs: Long = 0L
+    private var activeTouchX: Float = 0f
+    private var activeTouchY: Float = 0f
+    private var pendingTouchX: Float = 0f
+    private var pendingTouchY: Float = 0f
+    private var hasPendingMove: Boolean = false
+    private var legacyDownX: Float = 0f
+    private var legacyDownY: Float = 0f
+    private var legacyDownAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -136,9 +158,12 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        mainHandler.post { resetLiveTouchState() }
+    }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         reusableScaledBitmap?.let {
             if (!it.isRecycled) it.recycle()
         }
@@ -158,12 +183,43 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         onResult: (AccessibilityCaptureOutcome) -> Unit,
     ) {
         val (screenW, screenH) = currentScreenPixels()
-        if (fastUiOnly) {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isInteractive = powerManager?.isInteractive ?: true
+        val isLocked = keyguardManager?.isKeyguardLocked ?: false
+
+        if (!isInteractive) {
             executor.execute {
-                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false, fastUi = true))
+                onResult(
+                    buildWindowTreeOutcome(
+                        screenW = screenW,
+                        screenH = screenH,
+                        maxDimension = maxDimension,
+                        isSecure = isLocked,
+                        fastUi = true,
+                        isScreenOff = true,
+                    ),
+                )
             }
             return
         }
+
+        if (fastUiOnly) {
+            executor.execute {
+                onResult(
+                    buildWindowTreeOutcome(
+                        screenW = screenW,
+                        screenH = screenH,
+                        maxDimension = maxDimension,
+                        isSecure = isLocked,
+                        fastUi = true,
+                        isScreenOff = false,
+                    ),
+                )
+            }
+            return
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
                 takeScreenshot(
@@ -175,7 +231,7 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                                 val hwBuffer = screenshot.hardwareBuffer
                                 val softBitmap = try {
                                     val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                        ?: return@runCatching buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false)
+                                        ?: return@runCatching buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = isLocked)
                                     try {
                                         hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                     } finally {
@@ -185,7 +241,7 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                                     hwBuffer.close()
                                 }
                                 if (softBitmap == null) {
-                                    return@runCatching buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false)
+                                    return@runCatching buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = isLocked)
                                 }
                                 val (dstW, dstH) = MediaCodecScreenStreamer.scaleKeepingAspect(
                                     softBitmap.width,
@@ -205,14 +261,25 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                                 Canvas(targetBitmap).drawBitmap(softBitmap, srcRect, dstRect, fastScalePaint)
                                 softBitmap.recycle()
 
+                                if (isBitmapMostlyBlack(targetBitmap)) {
+                                    return@runCatching buildWindowTreeOutcome(
+                                        screenW = screenW,
+                                        screenH = screenH,
+                                        maxDimension = maxDimension,
+                                        isSecure = isLocked,
+                                        fastUi = false,
+                                        isScreenOff = false,
+                                    )
+                                }
+
                                 val packet = AccessibilityScreenRenderer.encodeBitmapToJpegPacket(
                                     bitmap = targetBitmap,
-                                    quality = 56,
+                                    quality = 64,
                                     reusableBaos = reusableBaos,
                                 )
                                 AccessibilityCaptureOutcome.Frame(packet, "takeScreenshot")
                             }.getOrElse {
-                                buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false)
+                                buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = isLocked)
                             }
                             onResult(outcome)
                         }
@@ -221,13 +288,14 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                             if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                                 onResult(AccessibilityCaptureOutcome.Throttled)
                             } else {
+                                val isSecure = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                                    errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
                                 onResult(
                                     buildWindowTreeOutcome(
                                         screenW = screenW,
                                         screenH = screenH,
                                         maxDimension = maxDimension,
-                                        isSecure = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                                            errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW),
+                                        isSecure = isSecure || isLocked,
                                     ),
                                 )
                             }
@@ -235,13 +303,37 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                     },
                 )
             }.onFailure {
-                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false))
+                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = isLocked))
             }
         } else {
             executor.execute {
-                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = false))
+                onResult(buildWindowTreeOutcome(screenW, screenH, maxDimension, isSecure = isLocked))
             }
         }
+    }
+
+    private fun isBitmapMostlyBlack(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 4 || h < 4) return true
+        val stepX = (w / 4).coerceAtLeast(1)
+        val stepY = (h / 4).coerceAtLeast(1)
+        var nonBlackSamples = 0
+        var y = stepY / 2
+        while (y < h) {
+            var x = stepX / 2
+            while (x < w) {
+                val c = bitmap.getPixel(x, y)
+                val maxChannel = maxOf(Color.red(c), Color.green(c), Color.blue(c))
+                if (maxChannel > 10) {
+                    nonBlackSamples++
+                    if (nonBlackSamples >= 2) return false
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+        return true
     }
 
     private fun buildWindowTreeOutcome(
@@ -250,6 +342,7 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         maxDimension: Int,
         isSecure: Boolean,
         fastUi: Boolean = false,
+        isScreenOff: Boolean = false,
     ): AccessibilityCaptureOutcome {
         return runCatching {
             val collected = mutableListOf<AccessibilityNodeVisual>()
@@ -286,9 +379,11 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                 maxDimension = maxDimension,
                 reusableBitmap = treeBitmap,
                 reusableBaos = reusableBaos,
-                jpegQuality = if (fastUi) 50 else 58,
+                jpegQuality = if (fastUi) 54 else 60,
+                isScreenOff = isScreenOff,
             )
             val kind = when {
+                isScreenOff -> "screenOffMirror"
                 isSecure -> "secureWindowMirror"
                 fastUi -> "fastUiMirror"
                 else -> "windowTree"
@@ -339,17 +434,33 @@ class RemoteInputAccessibilityService : AccessibilityService() {
     fun handleRemoteCommand(command: ControlMessage) {
         val (screenW, screenH) = currentScreenPixels()
         when (command) {
+            is ControlMessage.InputTouch -> {
+                val x = (command.xNorm.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat())
+                val y = (command.yNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
+                mainHandler.post {
+                    handleLiveTouchOnMain(command.action, x, y)
+                }
+            }
             is ControlMessage.InputTap -> {
                 val x = (command.xNorm.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat())
                 val y = (command.yNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
-                val duration = if (command.longPress) 600L else 55L
-                dispatchStroke(x, y, x, y, duration)
+                val duration = if (command.longPress) 580L else 40L
+                mainHandler.post {
+                    resetLiveTouchState()
+                    dispatchStroke(x, y, x, y, duration)
+                }
             }
             is ControlMessage.InputMove -> {
                 if ((command.buttonsMask and 1) != 0) {
                     val x = (command.xNorm.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat())
                     val y = (command.yNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
-                    dispatchStroke(x, y, x, y, 40L)
+                    mainHandler.post {
+                        if (isFingerDown) {
+                            handleLiveTouchOnMain(TouchPointerAction.MOVE, x, y)
+                        } else {
+                            dispatchStroke(x, y, x, y, 28L)
+                        }
+                    }
                 }
             }
             is ControlMessage.InputDrag -> {
@@ -357,14 +468,20 @@ class RemoteInputAccessibilityService : AccessibilityService() {
                 val sy = (command.startYNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
                 val ex = (command.endXNorm.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat())
                 val ey = (command.endYNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
-                dispatchStroke(sx, sy, ex, ey, command.durationMs.coerceIn(60L, 1200L))
+                mainHandler.post {
+                    resetLiveTouchState()
+                    dispatchStroke(sx, sy, ex, ey, command.durationMs.coerceIn(45L, 1200L))
+                }
             }
             is ControlMessage.InputScroll -> {
                 val sx = (command.xNorm.coerceIn(0.1f, 0.9f) * screenW)
                 val sy = (command.yNorm.coerceIn(0.1f, 0.9f) * screenH)
                 val ex = (sx + command.deltaXNorm * screenW * 0.45f).coerceIn(1f, (screenW - 1).toFloat())
                 val ey = (sy + command.deltaYNorm * screenH * 0.45f).coerceIn(1f, (screenH - 1).toFloat())
-                dispatchStroke(sx, sy, ex, ey, 160L)
+                mainHandler.post {
+                    resetLiveTouchState()
+                    dispatchStroke(sx, sy, ex, ey, 140L)
+                }
             }
             is ControlMessage.InputSystemAction -> {
                 when (command.action) {
@@ -400,6 +517,8 @@ class RemoteInputAccessibilityService : AccessibilityService() {
             is ControlMessage.InputKey -> {
                 when (command.keyCode) {
                     KeyEvent.KEYCODE_BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
+                    KeyEvent.KEYCODE_HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
+                    KeyEvent.KEYCODE_APP_SWITCH -> performGlobalAction(GLOBAL_ACTION_RECENTS)
                     KeyEvent.KEYCODE_DEL -> applyTextEdit("\b")
                     KeyEvent.KEYCODE_ENTER -> {
                         val focus = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -414,6 +533,171 @@ class RemoteInputAccessibilityService : AccessibilityService() {
             }
             else -> {}
         }
+    }
+
+    private fun resetLiveTouchState() {
+        isFingerDown = false
+        hasPendingMove = false
+        gestureInFlight = false
+        liveStroke = null
+    }
+
+    private fun handleLiveTouchOnMain(action: TouchPointerAction, x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            when (action) {
+                TouchPointerAction.DOWN -> {
+                    legacyDownX = x
+                    legacyDownY = y
+                    legacyDownAtMs = SystemClock.uptimeMillis()
+                }
+                TouchPointerAction.MOVE -> {
+                    if (hypot((x - legacyDownX).toDouble(), (y - legacyDownY).toDouble()) > 16.0) {
+                        dispatchStroke(legacyDownX, legacyDownY, x, y, 40L)
+                        legacyDownX = x
+                        legacyDownY = y
+                    }
+                }
+                TouchPointerAction.UP -> {
+                    val elapsed = (SystemClock.uptimeMillis() - legacyDownAtMs).coerceAtLeast(30L)
+                    if (hypot((x - legacyDownX).toDouble(), (y - legacyDownY).toDouble()) < 10.0) {
+                        dispatchStroke(x, y, x, y, if (elapsed >= 450L) 580L else 40L)
+                    } else {
+                        dispatchStroke(legacyDownX, legacyDownY, x, y, 45L)
+                    }
+                }
+                TouchPointerAction.CANCEL -> Unit
+            }
+            return
+        }
+
+        when (action) {
+            TouchPointerAction.DOWN -> {
+                resetLiveTouchState()
+                isFingerDown = true
+                gestureStartedAtMs = SystemClock.uptimeMillis()
+                activeTouchX = x
+                activeTouchY = y
+                pendingTouchX = x
+                pendingTouchY = y
+                hasPendingMove = false
+
+                val initialPath = Path().apply { moveTo(x, y) }
+                val stroke = GestureDescription.StrokeDescription(initialPath, 0L, 20L, true)
+                liveStroke = stroke
+                gestureInFlight = true
+                dispatchContinuationStroke(stroke)
+            }
+            TouchPointerAction.MOVE -> {
+                if (!isFingerDown) {
+                    handleLiveTouchOnMain(TouchPointerAction.DOWN, x, y)
+                    return
+                }
+                pendingTouchX = x
+                pendingTouchY = y
+                if (hypot((x - activeTouchX).toDouble(), (y - activeTouchY).toDouble()) >= 1.5) {
+                    hasPendingMove = true
+                }
+            }
+            TouchPointerAction.UP, TouchPointerAction.CANCEL -> {
+                if (action == TouchPointerAction.UP) {
+                    pendingTouchX = x
+                    pendingTouchY = y
+                    if (hypot((x - activeTouchX).toDouble(), (y - activeTouchY).toDouble()) >= 1.5) {
+                        hasPendingMove = true
+                    }
+                }
+                isFingerDown = false
+                if (!gestureInFlight && liveStroke != null) {
+                    continueLiveGestureStep()
+                }
+            }
+        }
+    }
+
+    private fun dispatchContinuationStroke(stroke: GestureDescription.StrokeDescription) {
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = runCatching {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (liveStroke !== stroke) return
+                        gestureInFlight = false
+                        continueLiveGestureStep()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (liveStroke === stroke) {
+                            resetLiveTouchState()
+                        }
+                    }
+                },
+                mainHandler,
+            )
+        }.getOrDefault(false)
+        if (!dispatched) {
+            resetLiveTouchState()
+        }
+    }
+
+    private fun continueLiveGestureStep() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val currentStroke = liveStroke ?: return
+
+        val moved = hasPendingMove ||
+            hypot((pendingTouchX - activeTouchX).toDouble(), (pendingTouchY - activeTouchY).toDouble()) >= 1.5
+        val path = Path().apply {
+            moveTo(activeTouchX, activeTouchY)
+            if (moved) {
+                lineTo(pendingTouchX, pendingTouchY)
+            }
+        }
+        val timedOutHold = (SystemClock.uptimeMillis() - gestureStartedAtMs) > 12_000L
+
+        if (!isFingerDown || timedOutHold) {
+            val endDuration = if (moved) 14L else 8L
+            val finishStroke = currentStroke.continueStroke(path, 0L, endDuration, false)
+            activeTouchX = pendingTouchX
+            activeTouchY = pendingTouchY
+            hasPendingMove = false
+            isFingerDown = false
+            liveStroke = finishStroke
+            gestureInFlight = true
+            dispatchGesture(
+                GestureDescription.Builder().addStroke(finishStroke).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (liveStroke === finishStroke) {
+                            resetLiveTouchState()
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (liveStroke === finishStroke) {
+                            resetLiveTouchState()
+                        }
+                    }
+                },
+                mainHandler,
+            )
+            return
+        }
+
+        val segmentDuration: Long
+        val nextStroke = if (moved) {
+            segmentDuration = 18L
+            hasPendingMove = false
+            activeTouchX = pendingTouchX
+            activeTouchY = pendingTouchY
+            currentStroke.continueStroke(path, 0L, segmentDuration, true)
+        } else {
+            // Keep finger held in short intervals so release is crisp AND native long-press works naturally
+            segmentDuration = 40L
+            currentStroke.continueStroke(path, 0L, segmentDuration, true)
+        }
+        liveStroke = nextStroke
+        gestureInFlight = true
+        dispatchContinuationStroke(nextStroke)
     }
 
     private fun applyTextEdit(text: String) {
@@ -454,3 +738,4 @@ class RemoteInputAccessibilityService : AccessibilityService() {
         return dm.widthPixels to dm.heightPixels
     }
 }
+

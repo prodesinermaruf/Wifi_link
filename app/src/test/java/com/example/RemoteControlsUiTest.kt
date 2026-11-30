@@ -192,4 +192,80 @@ class RemoteControlsUiTest {
         assertTrue(streamControls.any { it.preferFastUiMirror == true })
         assertTrue(streamControls.any { it.preferFastUiMirror == false })
     }
+
+    @Test
+    fun `remote viewer controls can hide to floating orb and restore without top blocking cards`() {
+        val client = WiFiLinkClient(CryptoIdentityManager(), NoOpTrustStore())
+        val sentCommands = mutableListOf<ControlMessage>()
+
+        composeRule.setContent {
+            WiFiLinkTheme {
+                RemoteViewerScreen(
+                    client = client,
+                    connectionState = ConnectionState.Connected(
+                        SessionMetrics(
+                            peerId = "peer-orb",
+                            peerName = "OPPO CPH1933",
+                            peerPlatform = DevicePlatform.ANDROID_PHONE,
+                            peerFingerprint = "fp-orb",
+                            host = "192.168.1.40",
+                            port = 7777,
+                            isScreenReceiving = true,
+                        ),
+                    ),
+                    touchMode = TouchControlMode.DIRECT_TOUCH,
+                    activeRemoteApp = com.example.core.model.ActiveAppInfo(
+                        packageName = "com.android.systemui",
+                        appName = "System UI",
+                    ),
+                    initialViewOnly = false,
+                    onToggleTouchMode = {},
+                    onSendInput = { sentCommands += it },
+                    onReconnectNow = {},
+                    onExitViewer = {},
+                    onDisconnect = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Top mini pill is compact; full active app / audio cards are collapsed inside info drawer until opened
+        composeRule.onNodeWithTag("viewer_top_mini_status").assertIsDisplayed()
+        composeRule.onNodeWithTag("viewer_active_app_hud").assertDoesNotExist()
+
+        // Tapping info toggle reveals Active App & Audio details inside drawer
+        composeRule.onNodeWithTag("viewer_info_toggle_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("viewer_active_app_hud").assertIsDisplayed()
+
+        // Tapping Hide collapses dock and top pill into a small floating orb
+        composeRule.onNodeWithTag("viewer_hide_controls_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("viewer_top_mini_status").assertDoesNotExist()
+        composeRule.onNodeWithTag("viewer_show_controls_orb").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("viewer_nav_home_button").assertIsDisplayed().performClick()
+
+        val actions = sentCommands.filterIsInstance<ControlMessage.InputSystemAction>().map { it.action }
+        assertTrue(SystemActionType.HOME in actions)
+    }
+
+    @Test
+    fun `wire codec round trips InputTouch live pointer events`() {
+        val baos = java.io.ByteArrayOutputStream()
+        val dos = java.io.DataOutputStream(baos)
+        val events = listOf(
+            ControlMessage.InputTouch(com.example.core.model.TouchPointerAction.DOWN, 0.25f, 0.50f, pointerId = 0, eventTimeMs = 100L),
+            ControlMessage.InputTouch(com.example.core.model.TouchPointerAction.MOVE, 0.35f, 0.60f, pointerId = 0, eventTimeMs = 116L),
+            ControlMessage.InputTouch(com.example.core.model.TouchPointerAction.UP, 0.40f, 0.65f, pointerId = 0, eventTimeMs = 132L),
+        )
+        events.forEach { com.example.core.model.WireCodec.writeControl(dos, it) }
+
+        val dis = java.io.DataInputStream(java.io.ByteArrayInputStream(baos.toByteArray()))
+        val decoded = events.map {
+            (com.example.core.model.WireCodec.readPacket(dis) as com.example.core.model.WirePacket.Control).message
+                as ControlMessage.InputTouch
+        }
+        assertTrue(decoded == events)
+    }
 }

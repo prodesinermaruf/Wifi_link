@@ -76,7 +76,8 @@ object AccessibilityScreenRenderer {
         maxDimension: Int = 720,
         reusableBitmap: Bitmap? = null,
         reusableBaos: ByteArrayOutputStream? = null,
-        jpegQuality: Int = 54,
+        jpegQuality: Int = 58,
+        isScreenOff: Boolean = false,
     ): VideoFramePacket {
         val safeW = screenWidth.coerceAtLeast(360)
         val safeH = screenHeight.coerceAtLeast(360)
@@ -170,13 +171,21 @@ object AccessibilityScreenRenderer {
                 }
             }
 
-            if (isSecureWindow || !activePackageLabel.isNullOrBlank()) {
-                val bannerText = if (isSecureWindow) {
-                    "Secure Window Layout Mirror · Control Active"
-                } else {
-                    "Fast Live UI Mirror · $activePackageLabel"
+            if (isScreenOff || isSecureWindow || !activePackageLabel.isNullOrBlank()) {
+                val bannerText = when {
+                    isScreenOff -> "Screen Off · Tap Wake Button to Light Up Display"
+                    isSecureWindow -> "Locked / Protected Screen · Remote Control Active"
+                    else -> "Live UI Mirror · $activePackageLabel"
                 }
-                val bannerH = (targetH * 0.045f).coerceIn(28f, 48f)
+                val bannerH = (targetH * 0.05f).coerceIn(30f, 52f)
+                canvas.drawRect(0f, 0f, targetW.toFloat(), bannerH, bannerBgPaint)
+                val availW = (targetW - 24f).coerceAtLeast(40f)
+                val clipped = TextUtils.ellipsize(bannerText, bannerTextPaint, availW, TextUtils.TruncateAt.END).toString()
+                val textY = (bannerH / 2f) - ((bannerTextPaint.descent() + bannerTextPaint.ascent()) / 2f)
+                canvas.drawText(clipped, 12f, textY, bannerTextPaint)
+            } else if (nodes.isEmpty()) {
+                val bannerText = "Display Active · Tap Wake or Fast UI if Blank"
+                val bannerH = (targetH * 0.05f).coerceIn(30f, 52f)
                 canvas.drawRect(0f, 0f, targetW.toFloat(), bannerH, bannerBgPaint)
                 val availW = (targetW - 24f).coerceAtLeast(40f)
                 val clipped = TextUtils.ellipsize(bannerText, bannerTextPaint, availW, TextUtils.TruncateAt.END).toString()
@@ -390,11 +399,11 @@ class AccessibilityScreenMirror(
                             onVideoFrame(frame)
                         }
                         AccessibilityCaptureOutcome.Throttled -> {
-                            val nextInterval = (adaptiveIntervalMs.get() + 8L).coerceAtMost(60L)
+                            val nextInterval = (adaptiveIntervalMs.get() + 45L).coerceAtMost(280L)
                             adaptiveIntervalMs.set(nextInterval)
                         }
                         AccessibilityCaptureOutcome.Unavailable -> {
-                            val nextInterval = (adaptiveIntervalMs.get() + 30L).coerceAtMost(250L)
+                            val nextInterval = (adaptiveIntervalMs.get() + 40L).coerceAtMost(280L)
                             adaptiveIntervalMs.set(nextInterval)
                         }
                     }

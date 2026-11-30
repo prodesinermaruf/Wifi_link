@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MediaCodecVideoDecoder(
     private val onResolutionChanged: (Int, Int) -> Unit,
     private val onDecoderNeedsKeyframe: () -> Unit,
+    private val onFirstFrameRendered: () -> Unit = {},
 ) {
     private val frameQueue = LinkedBlockingQueue<VideoFramePacket>(90)
     private val running = AtomicBoolean(false)
@@ -22,6 +23,11 @@ class MediaCodecVideoDecoder(
     private var decoder: MediaCodec? = null
     private var configuredWidth = 0
     private var configuredHeight = 0
+    private var cachedCsdPacket: VideoFramePacket? = null
+    private var hasConfiguredCsd = false
+    private var waitingForKeyFrame = true
+    private var reportedFirstFrame = false
+    private var lastKeyframeRequestMs = 0L
 
     fun attachSurface(surface: Surface) {
         outputSurface = surface
@@ -35,6 +41,9 @@ class MediaCodecVideoDecoder(
 
     fun enqueueFrame(packet: VideoFramePacket) {
         if (!running.get()) return
+        if ((packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+            cachedCsdPacket = packet
+        }
         if (frameQueue.remainingCapacity() == 0) {
             frameQueue.poll()
         }
@@ -51,42 +60,91 @@ class MediaCodecVideoDecoder(
         }
     }
 
+    private fun requestKeyframeThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeRequestMs >= 500L) {
+            lastKeyframeRequestMs = now
+            onDecoderNeedsKeyframe()
+        }
+    }
+
+    private fun queuePacketToCodec(codec: MediaCodec, packet: VideoFramePacket): Boolean {
+        val inIndex = runCatching { codec.dequeueInputBuffer(15_000L) }.getOrElse { -1 }
+        if (inIndex < 0) return false
+        val inBuf = codec.getInputBuffer(inIndex) ?: return false
+        inBuf.clear()
+        inBuf.put(packet.data)
+        codec.queueInputBuffer(
+            inIndex,
+            0,
+            packet.data.size,
+            packet.ptsUs,
+            packet.flags,
+        )
+        return true
+    }
+
     private fun decodeLoop() {
         val bufferInfo = MediaCodec.BufferInfo()
         try {
             while (running.get()) {
                 val packet = frameQueue.poll(30, TimeUnit.MILLISECONDS) ?: continue
                 val surface = outputSurface ?: continue
+                val isCodecConfig = (packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                val isKeyFrame = (packet.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
 
                 if (decoder == null ||
                     (packet.width > 0 && packet.height > 0 &&
                         (packet.width != configuredWidth || packet.height != configuredHeight))
                 ) {
-                    val isCodecConfig = (packet.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    if (decoder != null && !isCodecConfig) {
-                        recreateDecoder(surface, packet.width, packet.height)
-                        onDecoderNeedsKeyframe()
-                    } else {
-                        recreateDecoder(surface, packet.width.coerceAtLeast(720), packet.height.coerceAtLeast(1280))
+                    val targetW = packet.width.takeIf { it > 0 } ?: configuredWidth.coerceAtLeast(720)
+                    val targetH = packet.height.takeIf { it > 0 } ?: configuredHeight.coerceAtLeast(1280)
+                    recreateDecoder(surface, targetW, targetH)
+                    if (!isCodecConfig) {
+                        val csd = cachedCsdPacket
+                        if (csd != null && csd.width == targetW && csd.height == targetH) {
+                            decoder?.let { codec ->
+                                if (queuePacketToCodec(codec, csd)) {
+                                    hasConfiguredCsd = true
+                                }
+                            }
+                        } else {
+                            requestKeyframeThrottled()
+                        }
                     }
                 }
 
                 val codec = decoder ?: continue
-                val inIndex = runCatching { codec.dequeueInputBuffer(15_000L) }.getOrElse { -1 }
-                if (inIndex >= 0) {
-                    val inBuf = codec.getInputBuffer(inIndex)
-                    if (inBuf != null) {
-                        inBuf.clear()
-                        inBuf.put(packet.data)
-                        codec.queueInputBuffer(
-                            inIndex,
-                            0,
-                            packet.data.size,
-                            packet.ptsUs,
-                            packet.flags,
-                        )
+                if (isCodecConfig) {
+                    cachedCsdPacket = packet
+                    if (queuePacketToCodec(codec, packet)) {
+                        hasConfiguredCsd = true
+                    }
+                    continue
+                }
+
+                if (!hasConfiguredCsd) {
+                    val csd = cachedCsdPacket
+                    if (csd != null && csd.width == configuredWidth && csd.height == configuredHeight) {
+                        if (queuePacketToCodec(codec, csd)) {
+                            hasConfiguredCsd = true
+                        }
+                    }
+                    if (!hasConfiguredCsd) {
+                        requestKeyframeThrottled()
+                        continue
                     }
                 }
+
+                if (waitingForKeyFrame) {
+                    if (!isKeyFrame) {
+                        requestKeyframeThrottled()
+                        continue
+                    }
+                    waitingForKeyFrame = false
+                }
+
+                queuePacketToCodec(codec, packet)
 
                 var outIndex = runCatching { codec.dequeueOutputBuffer(bufferInfo, 0L) }.getOrElse { -1 }
                 if (outIndex < 0 && frameQueue.isEmpty()) {
@@ -94,11 +152,15 @@ class MediaCodecVideoDecoder(
                 }
                 while (outIndex >= 0) {
                     codec.releaseOutputBuffer(outIndex, true)
+                    if (!reportedFirstFrame) {
+                        reportedFirstFrame = true
+                        onFirstFrameRendered()
+                    }
                     outIndex = runCatching { codec.dequeueOutputBuffer(bufferInfo, 0L) }.getOrElse { -1 }
                 }
             }
         } catch (_: Exception) {
-            onDecoderNeedsKeyframe()
+            requestKeyframeThrottled()
         } finally {
             releaseDecoder()
         }
@@ -108,6 +170,9 @@ class MediaCodecVideoDecoder(
         releaseDecoder()
         configuredWidth = width
         configuredHeight = height
+        hasConfiguredCsd = false
+        waitingForKeyFrame = true
+        reportedFirstFrame = false
         onResolutionChanged(width, height)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
