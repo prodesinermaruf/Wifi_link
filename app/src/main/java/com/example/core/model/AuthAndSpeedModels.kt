@@ -11,6 +11,10 @@ data class AuthenticatedUser(
     val role: AccountRole,
     val createdAtMs: Long,
     val isLocalOnly: Boolean = true,
+    val firebaseUid: String? = null,
+    val email: String? = null,
+    val mobileNumber: String? = null,
+    val isGoogleLinked: Boolean = false,
 ) {
     val canAccessSpeedHistory: Boolean
         get() = role == AccountRole.NORMAL || role == AccountRole.ADVANCED

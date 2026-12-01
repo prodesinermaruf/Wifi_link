@@ -7,6 +7,8 @@ import com.example.core.model.AppControlSupport
 import com.example.core.model.AudioFramePacket
 import com.example.core.model.ConnectionState
 import com.example.core.model.ControlMessage
+import com.example.core.model.DesktopProcessSummary
+import com.example.core.model.DesktopWindowSummary
 import com.example.core.model.DevicePlatform
 import com.example.core.model.FileTransferDirection
 import com.example.core.model.FileTransferProgress
@@ -72,8 +74,22 @@ class WiFiLinkClient(
     private val _remoteInstalledApps = MutableStateFlow<List<InstalledAppSummary>>(emptyList())
     val remoteInstalledApps: StateFlow<List<InstalledAppSummary>> = _remoteInstalledApps.asStateFlow()
 
+    private val _remoteSystemInfo = MutableStateFlow<ControlMessage.SystemInfoResponse?>(null)
+    val remoteSystemInfo: StateFlow<ControlMessage.SystemInfoResponse?> = _remoteSystemInfo.asStateFlow()
+
+    private val _remoteWindows = MutableStateFlow<List<DesktopWindowSummary>>(emptyList())
+    val remoteWindows: StateFlow<List<DesktopWindowSummary>> = _remoteWindows.asStateFlow()
+
+    private val _remoteProcesses = MutableStateFlow<List<DesktopProcessSummary>>(emptyList())
+    val remoteProcesses: StateFlow<List<DesktopProcessSummary>> = _remoteProcesses.asStateFlow()
+
+    private val _remotePermissionPolicy = MutableStateFlow<ControlMessage.PermissionPolicyStatus?>(null)
+    val remotePermissionPolicy: StateFlow<ControlMessage.PermissionPolicyStatus?> = _remotePermissionPolicy.asStateFlow()
+
     private val _fileTransferState = MutableStateFlow<FileTransferProgress?>(null)
     val fileTransferState: StateFlow<FileTransferProgress?> = _fileTransferState.asStateFlow()
+
+    private val cancelledTransferIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var downloadDestinationFactory: (String, String?) -> com.example.host.TransferDestinationFile? = { _, _ -> null }
     private var onLocalFileSavedCallback: () -> Unit = {}
@@ -94,6 +110,19 @@ class WiFiLinkClient(
         _fileTransferState.value = null
     }
 
+    fun cancelFileTransfer(transferId: String? = _fileTransferState.value?.transferId) {
+        val id = transferId?.takeIf { it.isNotBlank() } ?: return
+        cancelledTransferIds.add(id)
+        sendCommand(ControlMessage.FileTransferCancel(id))
+        val current = _fileTransferState.value
+        if (current != null && !current.isComplete) {
+            _fileTransferState.value = current.copy(
+                isComplete = true,
+                errorMessage = "Transfer cancelled by user",
+            )
+        }
+    }
+
     private var activeJob: Job? = null
     private var activeSocket: SSLSocket? = null
     private var activeOutput: DataOutputStream? = null
@@ -107,6 +136,8 @@ class WiFiLinkClient(
 
     private var lastTarget: TargetSpec? = null
     private var lastLocalAccountName: String? = null
+    private var lastLocalAccountEmail: String? = null
+    private var lastLocalAccountMobile: String? = null
 
     data class TargetSpec(
         val peerId: String?,
@@ -152,6 +183,8 @@ class WiFiLinkClient(
         qualityPreset: StreamQualityPreset,
         target: TargetSpec,
         localAccountName: String? = null,
+        localAccountEmail: String? = null,
+        localAccountMobile: String? = null,
     ) {
         val targetKey = "${target.host}:${target.port}"
         if (!connectionGuard.tryAcquire(targetKey)) {
@@ -162,8 +195,12 @@ class WiFiLinkClient(
 
         userRequestedDisconnect = false
         lastTarget = target
-        lastLocalAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
         val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
+        val resolvedEmail = localAccountEmail?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val resolvedMobile = localAccountMobile?.trim()?.takeIf { it.isNotBlank() }
+        lastLocalAccountName = resolvedAccountName
+        lastLocalAccountEmail = resolvedEmail
+        lastLocalAccountMobile = resolvedMobile
         activeJob?.cancel()
         activeJob = scope.launch {
             runSessionWithReconnect(
@@ -174,6 +211,8 @@ class WiFiLinkClient(
                 target = target,
                 targetKey = targetKey,
                 localAccountName = resolvedAccountName,
+                localAccountEmail = resolvedEmail,
+                localAccountMobile = resolvedMobile,
             )
         }
     }
@@ -184,11 +223,24 @@ class WiFiLinkClient(
         localPlatform: DevicePlatform,
         qualityPreset: StreamQualityPreset,
         localAccountName: String? = null,
+        localAccountEmail: String? = null,
+        localAccountMobile: String? = null,
     ) {
         val target = lastTarget ?: return
         val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
+        val resolvedEmail = localAccountEmail?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: lastLocalAccountEmail
+        val resolvedMobile = localAccountMobile?.trim()?.takeIf { it.isNotBlank() } ?: lastLocalAccountMobile
         disconnect(reason = "Manual reconnect", clearTarget = false)
-        connect(identity, localDeviceName, localPlatform, qualityPreset, target, resolvedAccountName)
+        connect(
+            identity = identity,
+            localDeviceName = localDeviceName,
+            localPlatform = localPlatform,
+            qualityPreset = qualityPreset,
+            target = target,
+            localAccountName = resolvedAccountName,
+            localAccountEmail = resolvedEmail,
+            localAccountMobile = resolvedMobile,
+        )
     }
 
     fun submitPairingPin(
@@ -199,9 +251,13 @@ class WiFiLinkClient(
         pinCode: String,
         trustDuration: TrustDuration,
         localAccountName: String? = null,
+        localAccountEmail: String? = null,
+        localAccountMobile: String? = null,
     ) {
         val target = lastTarget ?: return
         val resolvedAccountName = localAccountName?.takeIf { it.isNotBlank() } ?: lastLocalAccountName
+        val resolvedEmail = localAccountEmail?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: lastLocalAccountEmail
+        val resolvedMobile = localAccountMobile?.trim()?.takeIf { it.isNotBlank() } ?: lastLocalAccountMobile
         disconnect(reason = "Submitting PIN", clearTarget = false)
         connect(
             identity = identity,
@@ -210,6 +266,8 @@ class WiFiLinkClient(
             qualityPreset = qualityPreset,
             target = target.copy(pinCode = pinCode, trustDuration = trustDuration),
             localAccountName = resolvedAccountName,
+            localAccountEmail = resolvedEmail,
+            localAccountMobile = resolvedMobile,
         )
     }
 
@@ -286,7 +344,7 @@ class WiFiLinkClient(
                 var chunkIndex = 0
                 var sentBytes = 0L
                 source.inputStream.use { stream ->
-                    while (isActive) {
+                    while (isActive && !cancelledTransferIds.contains(transferId)) {
                         val read = stream.read(buf)
                         if (read <= 0) break
                         val b64 = android.util.Base64.encodeToString(buf, 0, read, android.util.Base64.NO_WRAP)
@@ -309,6 +367,28 @@ class WiFiLinkClient(
                             totalBytes = source.totalBytes.coerceAtLeast(sentBytes),
                         )
                     }
+                }
+                if (cancelledTransferIds.remove(transferId)) {
+                    writeMutex.withLock {
+                        WireCodec.writeControl(
+                            out,
+                            ControlMessage.FileTransferComplete(
+                                transferId = transferId,
+                                success = false,
+                                error = "Cancelled by user",
+                            ),
+                        )
+                    }
+                    _fileTransferState.value = FileTransferProgress(
+                        transferId = transferId,
+                        fileName = source.fileName,
+                        direction = FileTransferDirection.UPLOAD,
+                        bytesTransferred = sentBytes,
+                        totalBytes = source.totalBytes.coerceAtLeast(sentBytes),
+                        isComplete = true,
+                        errorMessage = "Transfer cancelled by user",
+                    )
+                    return@launch
                 }
                 writeMutex.withLock {
                     WireCodec.writeControl(
@@ -376,6 +456,11 @@ class WiFiLinkClient(
         _remoteFileList.value = null
         _remoteFilePreview.value = null
         _remoteInstalledApps.value = emptyList()
+        _remoteSystemInfo.value = null
+        _remoteWindows.value = emptyList()
+        _remoteProcesses.value = emptyList()
+        _remotePermissionPolicy.value = null
+        cancelledTransferIds.clear()
         _state.value = ConnectionState.Idle
     }
 
@@ -387,6 +472,8 @@ class WiFiLinkClient(
         target: TargetSpec,
         targetKey: String,
         localAccountName: String?,
+        localAccountEmail: String?,
+        localAccountMobile: String?,
     ) {
         var attempt = 1
         var currentTarget = target
@@ -405,6 +492,8 @@ class WiFiLinkClient(
                     qualityPreset = qualityPreset,
                     initialTarget = currentTarget,
                     localAccountName = localAccountName,
+                    localAccountEmail = localAccountEmail,
+                    localAccountMobile = localAccountMobile,
                 )
 
                 when (outcome) {
@@ -532,6 +621,8 @@ class WiFiLinkClient(
         qualityPreset: StreamQualityPreset,
         initialTarget: TargetSpec,
         localAccountName: String?,
+        localAccountEmail: String?,
+        localAccountMobile: String?,
     ): SessionOutcome {
         var target = initialTarget
         if (target.port == NsdDiscoveryManager.HOST_HTTP_PORT) {
@@ -598,6 +689,8 @@ class WiFiLinkClient(
                     fingerprint = identity.fingerprint,
                     nonce = myNonce,
                     accountName = localAccountName,
+                    accountEmail = localAccountEmail,
+                    accountMobile = localAccountMobile,
                 ),
             )
 
@@ -648,12 +741,18 @@ class WiFiLinkClient(
             }
 
             if (!authResult.accepted) {
+                val reason = authResult.reason ?: "Pairing verification required"
+                if (reason.contains("mismatch", ignoreCase = true) ||
+                    reason.contains("Account access", ignoreCase = true)
+                ) {
+                    return SessionOutcome.TerminalError(reason)
+                }
                 return SessionOutcome.NeedsPairing(
                     peerId = hostHello.peerId,
                     peerName = hostHello.deviceName,
                     platform = hostHello.platform,
                     fingerprint = peerFp,
-                    errorMessage = authResult.reason ?: "Pairing verification required",
+                    errorMessage = reason,
                 )
             }
 
@@ -955,6 +1054,18 @@ class WiFiLinkClient(
                                 }
                                 is ControlMessage.InstalledAppsResponse -> {
                                     _remoteInstalledApps.value = msg.apps
+                                }
+                                is ControlMessage.SystemInfoResponse -> {
+                                    _remoteSystemInfo.value = msg
+                                }
+                                is ControlMessage.WindowListResponse -> {
+                                    _remoteWindows.value = msg.windows
+                                }
+                                is ControlMessage.ProcessListResponse -> {
+                                    _remoteProcesses.value = msg.processes
+                                }
+                                is ControlMessage.PermissionPolicyStatus -> {
+                                    _remotePermissionPolicy.value = msg
                                 }
                                 is ControlMessage.DisconnectNotice -> {
                                     if (msg.revoked) {

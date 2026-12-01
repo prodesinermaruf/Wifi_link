@@ -47,12 +47,15 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
@@ -62,6 +65,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
@@ -95,9 +99,12 @@ import androidx.compose.ui.unit.dp
 import com.example.core.data.AppPreferences
 import com.example.core.data.ConnectionHistoryEntity
 import com.example.core.data.TrustedPeerEntity
+import com.example.core.firebase.OnlineDeviceNode
+import com.example.core.firebase.ParentalCommandAction
 import com.example.core.model.ActiveAppInfo
 import com.example.core.model.AudioRecordingItem
 import com.example.core.model.AudioSourceMode
+import com.example.core.model.AuthenticatedUser
 import com.example.core.model.ConnectionState
 import com.example.core.model.ControlMessage
 import com.example.core.model.DevicePlatform
@@ -150,6 +157,15 @@ import com.example.ui.theme.RemotePurpleGlowContainer
 import com.example.ui.theme.RemoteTextMuted
 import com.example.ui.theme.RemoteTextPrimary
 
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.material.icons.filled.Mouse
+import com.example.core.model.DesktopProcessSummary
+import com.example.core.model.DesktopWindowSummary
+import com.example.core.model.WindowControlAction
+import com.example.ui.theme.PrimaryBlueAction
+
 enum class RemoteSubTab {
     DEVICES,
     PERMISSIONS,
@@ -163,6 +179,10 @@ enum class RemoteActionRoute {
     SCREEN_TIME,
     DEVICE_SETTINGS,
     REAL_TIME_AUDIO,
+    MOUSE_KEYBOARD,
+    SYSTEM_INFO,
+    PERMISSIONS_SECURITY,
+    CONNECTION_SETTINGS,
 }
 
 private data class UnifiedDeviceRowModel(
@@ -251,6 +271,31 @@ fun RemoteDashboardScreen(
     onSendRecordingToRemote: (AudioRecordingItem) -> Unit = {},
     onDeleteAudioRecording: (String) -> Unit = {},
     onMediaProjectionResult: (Int, Intent?) -> Unit = { _, _ -> },
+    remoteSystemInfo: ControlMessage.SystemInfoResponse? = null,
+    remoteWindows: List<DesktopWindowSummary> = emptyList(),
+    remoteProcesses: List<DesktopProcessSummary> = emptyList(),
+    remotePermissionPolicy: ControlMessage.PermissionPolicyStatus = ControlMessage.PermissionPolicyStatus(),
+    onCancelTransfer: (String) -> Unit = {},
+    onCreateManagedFolder: (Boolean, String, String) -> Unit = { _, _, _ -> },
+    onSearchRemoteFiles: (String, String) -> Unit = { _, _ -> },
+    onRefreshSystemInfo: () -> Unit = {},
+    onRefreshWindows: () -> Unit = {},
+    onPerformWindowAction: (WindowControlAction, String) -> Unit = { _, _ -> },
+    onRefreshProcesses: () -> Unit = {},
+    onSetTargetFps: (Int) -> Unit = {},
+    onSetCursorSensitivity: (Float) -> Unit = {},
+    onSetRelayConfig: (Boolean, String, String) -> Unit = { _, _, _ -> },
+    onUpdateRemotePermissionPolicy: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onDisconnectAllDevices: () -> Unit = {},
+    onSendRemoteInput: (ControlMessage) -> Unit = {},
+    currentUser: AuthenticatedUser? = null,
+    onlineDevices: List<OnlineDeviceNode> = emptyList(),
+    localDeviceId: String = "",
+    onlineCommandBusy: Boolean = false,
+    onlineStatusNotice: String? = null,
+    onSendOnlineCommand: (OnlineDeviceNode, ParentalCommandAction, Int?) -> Unit = { _, _, _ -> },
+    onConnectOnlineLan: (OnlineDeviceNode) -> Unit = {},
+    onDismissOnlineNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var activeTab by rememberSaveable { mutableStateOf(RemoteSubTab.DEVICES) }
@@ -359,22 +404,74 @@ fun RemoteDashboardScreen(
                     onUploadLocalEntries = onUploadLocalEntries,
                     onUploadPickedUri = onUploadPickedUri,
                     onDownloadRemoteEntries = onDownloadRemoteEntries,
+                    onCreateFolder = onCreateManagedFolder,
+                    onSearchRemote = onSearchRemoteFiles,
+                    onCancelTransfer = onCancelTransfer,
                     onDismissPreview = onDismissFilePreview,
                     onDismissTransferState = onDismissTransferState,
                     onBack = { actionRoute = RemoteActionRoute.NONE },
                 )
 
-                RemoteActionRoute.APP_MANAGEMENT -> AppManagementActionScreen(
+                RemoteActionRoute.APP_MANAGEMENT -> LinuxApplicationManagerScreen(
                     targetName = activeTargetName,
                     isRemoteConnected = isRemoteConnected,
-                    activeApp = if (isRemoteConnected) activeRemoteApp ?: connectedMetrics?.activeApp else localActiveApp,
+                    windows = remoteWindows,
+                    processes = remoteProcesses,
                     apps = installedApps,
+                    onRefreshWindows = onRefreshWindows,
+                    onPerformWindowAction = onPerformWindowAction,
+                    onRefreshProcesses = onRefreshProcesses,
                     onRefreshApps = onRefreshApps,
                     onLaunchApp = onLaunchApp,
-                    onOpenViewer = {
+                    onBack = { actionRoute = RemoteActionRoute.NONE },
+                )
+
+                RemoteActionRoute.MOUSE_KEYBOARD -> MouseKeyboardWorkspaceScreen(
+                    targetName = activeTargetName,
+                    isRemoteConnected = isRemoteConnected,
+                    cursorSensitivity = preferences.cursorSensitivity,
+                    onSetCursorSensitivity = onSetCursorSensitivity,
+                    onSendInput = onSendRemoteInput,
+                    onOpenRemoteDesktop = {
                         actionRoute = RemoteActionRoute.NONE
                         if (isRemoteConnected) onOpenViewer(false) else showPairingSheet = true
                     },
+                    onBack = { actionRoute = RemoteActionRoute.NONE },
+                )
+
+                RemoteActionRoute.SYSTEM_INFO -> LinuxSystemInfoScreen(
+                    isRemoteConnected = isRemoteConnected,
+                    targetName = activeTargetName,
+                    systemInfo = remoteSystemInfo,
+                    onRefresh = onRefreshSystemInfo,
+                    onBack = { actionRoute = RemoteActionRoute.NONE },
+                )
+
+                RemoteActionRoute.PERMISSIONS_SECURITY -> SecurityPermissionsWorkspaceScreen(
+                    isRemoteConnected = isRemoteConnected,
+                    targetName = activeTargetName,
+                    policy = remotePermissionPolicy,
+                    trustedPeers = trustedPeers,
+                    permissionSummary = permissionSummary,
+                    evaluateTrustStatus = evaluateTrustStatus,
+                    onUpdatePolicy = onUpdateRemotePermissionPolicy,
+                    onDisconnectAllDevices = onDisconnectAllDevices,
+                    onRevokePeer = onRevokePeer,
+                    onDeletePeer = onDeletePeer,
+                    onOpenLocalPermissionSetup = { showPermissionDialog = true },
+                    onBack = { actionRoute = RemoteActionRoute.NONE },
+                )
+
+                RemoteActionRoute.CONNECTION_SETTINGS -> ConnectionSettingsWorkspaceScreen(
+                    preferences = preferences,
+                    localFingerprint = localFingerprint,
+                    onSetAutoReconnect = onSetAutoReconnectTrusted,
+                    onSetStreamQuality = onSetStreamQuality,
+                    onSetTargetFps = onSetTargetFps,
+                    onSetCursorSensitivity = onSetCursorSensitivity,
+                    onSetRelayConfig = onSetRelayConfig,
+                    onOpenQrPair = { showQrScanner = true },
+                    onOpenManualConnect = { showManualDialog = true },
                     onBack = { actionRoute = RemoteActionRoute.NONE },
                 )
 
@@ -494,11 +591,7 @@ fun RemoteDashboardScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(RemoteNavyDeep, RemoteNavyMid, RemoteNavyDeep),
-                ),
-            ),
+            .background(RemoteNavyDeep),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -511,7 +604,7 @@ fun RemoteDashboardScreen(
                 onOpenSettings = { actionRoute = RemoteActionRoute.DEVICE_SETTINGS },
             )
 
-            // 2. Top Navigation Pills: Devices / Permissions / Trusted
+            // 2. Top Navigation Pills: Devices / Permissions / Trusted + 9-Section Quick Links
             RemoteTopTabRow(
                 activeTab = activeTab,
                 deviceCount = unifiedDevices.size,
@@ -520,6 +613,8 @@ fun RemoteDashboardScreen(
                 hasRevocationAlert = permissionSummary.hasRevocationWarning,
                 trustedCount = trustedPeers.size,
                 onSelectTab = { activeTab = it },
+                onOpenSection = { route -> actionRoute = route },
+                onOpenRemoteDesktop = { openRemoteScreenOrPrompt(false) },
             )
 
             // 3. Sub-page body
@@ -602,20 +697,24 @@ fun RemoteDashboardScreen(
                             )
                         }
 
-                        // Six Main Remote Actions + Featured Real-Time Audio in Glass Panel
+                        // Linux Desktop & Remote Actions Panel (all 9 sections reachable)
                         item {
                             SixActionsGridCard(
                                 onViewScreen = { openRemoteScreenOrPrompt(true) },
                                 onRemoteControl = { openRemoteScreenOrPrompt(false) },
+                                onMouseKeyboard = { actionRoute = RemoteActionRoute.MOUSE_KEYBOARD },
                                 onFileManager = { actionRoute = RemoteActionRoute.FILE_MANAGER },
+                                onSystemInfo = { actionRoute = RemoteActionRoute.SYSTEM_INFO },
                                 onAppManagement = { actionRoute = RemoteActionRoute.APP_MANAGEMENT },
+                                onPermissionsSecurity = { actionRoute = RemoteActionRoute.PERMISSIONS_SECURITY },
+                                onConnectionSettings = { actionRoute = RemoteActionRoute.CONNECTION_SETTINGS },
                                 onScreenTime = { actionRoute = RemoteActionRoute.SCREEN_TIME },
                                 onDeviceSettings = { actionRoute = RemoteActionRoute.DEVICE_SETTINGS },
                                 onRealTimeAudio = { actionRoute = RemoteActionRoute.REAL_TIME_AUDIO },
                             )
                         }
 
-                        // Available Devices Header + Scan Again Button
+                        // Available Devices ("My Computers") Header + Scan Again Button
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -630,7 +729,7 @@ fun RemoteDashboardScreen(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
-                                            .background(RemoteCyanGlow.copy(alpha = 0.14f)),
+                                            .background(RemoteNavyCard),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
@@ -641,9 +740,10 @@ fun RemoteDashboardScreen(
                                         )
                                     }
                                     Text(
-                                        text = "Available Devices",
+                                        text = "My Computers & Devices",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = RemoteTextPrimary,
+                                        modifier = Modifier.testTag("my_computers_heading"),
                                     )
                                 }
 
@@ -738,6 +838,30 @@ fun RemoteDashboardScreen(
                                         }
                                     },
                                 )
+                            }
+                        }
+
+                        if (currentUser?.isGoogleLinked == true) {
+                            item {
+                                OnlineParentalModeHeaderCard(
+                                    user = currentUser,
+                                    deviceCount = onlineDevices.size,
+                                    statusNotice = onlineStatusNotice,
+                                    onDismissNotice = onDismissOnlineNotice,
+                                )
+                            }
+                            if (onlineDevices.isNotEmpty()) {
+                                items(onlineDevices, key = { "online_${it.deviceId}" }) { node ->
+                                    OnlineDeviceControlCard(
+                                        node = node,
+                                        isThisDevice = node.deviceId == localDeviceId,
+                                        busy = onlineCommandBusy,
+                                        onSendCommand = { action ->
+                                            onSendOnlineCommand(node, action, null)
+                                        },
+                                        onConnectLan = { onConnectOnlineLan(node) },
+                                    )
+                                }
                             }
                         }
 
@@ -875,21 +999,51 @@ private fun RemoteTopTabRow(
     hasRevocationAlert: Boolean,
     trustedCount: Int,
     onSelectTab: (RemoteSubTab) -> Unit,
+    onOpenSection: (RemoteActionRoute) -> Unit,
+    onOpenRemoteDesktop: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RemotePillTab(
             selected = activeTab == RemoteSubTab.DEVICES,
-            label = "Devices ($deviceCount)",
+            label = "Dashboard ($deviceCount)",
             icon = Icons.Filled.Computer,
             testTag = "remote_tab_devices",
             onClick = { onSelectTab(RemoteSubTab.DEVICES) },
+        )
+        RemotePillTab(
+            selected = false,
+            label = "Remote Desktop",
+            icon = Icons.Filled.Monitor,
+            testTag = "remote_pill_desktop",
+            onClick = onOpenRemoteDesktop,
+        )
+        RemotePillTab(
+            selected = false,
+            label = "Mouse & Keyboard",
+            icon = Icons.Filled.Mouse,
+            testTag = "remote_pill_mouse_keyboard",
+            onClick = { onOpenSection(RemoteActionRoute.MOUSE_KEYBOARD) },
+        )
+        RemotePillTab(
+            selected = false,
+            label = "System Info",
+            icon = Icons.Filled.Memory,
+            testTag = "remote_pill_system_info",
+            onClick = { onOpenSection(RemoteActionRoute.SYSTEM_INFO) },
+        )
+        RemotePillTab(
+            selected = false,
+            label = "Connection",
+            icon = Icons.Filled.Lan,
+            testTag = "remote_pill_connection",
+            onClick = { onOpenSection(RemoteActionRoute.CONNECTION_SETTINGS) },
         )
         RemotePillTab(
             selected = activeTab == RemoteSubTab.PERMISSIONS,
@@ -1101,20 +1255,18 @@ private fun MainDeviceHeroCard(
 private fun SixActionsGridCard(
     onViewScreen: () -> Unit,
     onRemoteControl: () -> Unit,
+    onMouseKeyboard: () -> Unit,
     onFileManager: () -> Unit,
+    onSystemInfo: () -> Unit,
     onAppManagement: () -> Unit,
+    onPermissionsSecurity: () -> Unit,
+    onConnectionSettings: () -> Unit,
     onScreenTime: () -> Unit,
     onDeviceSettings: () -> Unit,
     onRealTimeAudio: () -> Unit,
 ) {
     GlassNavyCard(
-        borderBrush = Brush.linearGradient(
-            listOf(RemoteElectricBlue.copy(alpha = 0.45f), RemotePurpleAccent.copy(alpha = 0.55f)),
-        ),
-        containerBrush = Brush.linearGradient(
-            listOf(RemoteNavyCard, RemotePurpleGlowContainer.copy(alpha = 0.28f)),
-        ),
-        cornerRadius = 22.dp,
+        cornerRadius = 18.dp,
     ) {
         Column(
             modifier = Modifier
@@ -1129,17 +1281,17 @@ private fun SixActionsGridCard(
                 RemoteActionTile(
                     icon = Icons.Filled.Visibility,
                     iconTint = RemoteCyanGlow,
-                    title = "View Screen",
-                    subtitle = "See device screen",
+                    title = "Remote Desktop",
+                    subtitle = "Full Linux screen",
                     testTag = "action_card_view_screen",
                     onClick = onViewScreen,
                     modifier = Modifier.weight(1f),
                 )
                 RemoteActionTile(
                     icon = Icons.Filled.SportsEsports,
-                    iconTint = RemotePurpleAccent,
+                    iconTint = RemoteCyanGlow,
                     title = "Remote Control",
-                    subtitle = "Control device",
+                    subtitle = "Live touch & cursor",
                     testTag = "action_card_remote_control",
                     onClick = onRemoteControl,
                     modifier = Modifier.weight(1f),
@@ -1150,21 +1302,67 @@ private fun SixActionsGridCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RemoteActionTile(
+                    icon = Icons.Filled.Mouse,
+                    iconTint = RemoteCyanGlow,
+                    title = "Mouse & Keyboard",
+                    subtitle = "Trackpad & keys",
+                    testTag = "action_card_mouse_keyboard",
+                    onClick = onMouseKeyboard,
+                    modifier = Modifier.weight(1f),
+                )
+                RemoteActionTile(
                     icon = Icons.Filled.Folder,
                     iconTint = RemoteElectricBlue,
                     title = "File Manager",
-                    subtitle = "Manage files",
+                    subtitle = "Browse & transfer",
                     testTag = "action_card_file_manager",
                     onClick = onFileManager,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RemoteActionTile(
+                    icon = Icons.Filled.Memory,
+                    iconTint = RemoteCyanGlow,
+                    title = "System Information",
+                    subtitle = "CPU, RAM, OS, Wi-Fi",
+                    testTag = "action_card_system_info",
+                    onClick = onSystemInfo,
                     modifier = Modifier.weight(1f),
                 )
                 RemoteActionTile(
                     icon = Icons.Filled.GridView,
                     iconTint = RemoteCyanGlow,
-                    title = "App Management",
-                    subtitle = "Apps & games",
+                    title = "Application Manager",
+                    subtitle = "Windows & processes",
                     testTag = "action_card_app_management",
                     onClick = onAppManagement,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RemoteActionTile(
+                    icon = Icons.Filled.Security,
+                    iconTint = RemoteOnlineGreen,
+                    title = "Permissions & Security",
+                    subtitle = "Access & disconnect",
+                    testTag = "action_card_permissions_security",
+                    onClick = onPermissionsSecurity,
+                    modifier = Modifier.weight(1f),
+                )
+                RemoteActionTile(
+                    icon = Icons.Filled.Lan,
+                    iconTint = RemoteCyanGlow,
+                    title = "Connection Settings",
+                    subtitle = "LAN, QR, FPS & relay",
+                    testTag = "action_card_connection_settings",
+                    onClick = onConnectionSettings,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1216,9 +1414,9 @@ private fun RemoteActionTile(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xCC0B162C),
-        border = BorderStroke(1.dp, RemoteGlassStroke.copy(alpha = 0.85f)),
+        shape = RoundedCornerShape(12.dp),
+        color = RemoteNavyMid,
+        border = BorderStroke(1.dp, RemoteGlassStroke),
         modifier = modifier
             .height(56.dp)
             .testTag(testTag),
@@ -1812,4 +2010,193 @@ private fun RemoteTrustedDevicesSubScreen(
 }
 }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnlineParentalModeHeaderCard(
+    user: AuthenticatedUser,
+    deviceCount: Int,
+    statusNotice: String?,
+    onDismissNotice: () -> Unit,
+) {
+    GlassNavyCard(
+        borderBrush = Brush.linearGradient(
+            listOf(RemoteCyanGlow.copy(alpha = 0.6f), RemoteOnlineGreen.copy(alpha = 0.5f)),
+        ),
+        cornerRadius = 16.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("online_parental_header_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Cloud, contentDescription = null, tint = RemoteCyanGlow)
+                Text(
+                    text = "Online Mode · Cloud Parental Control ($deviceCount)",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = RemoteTextPrimary,
+                )
+            }
+            Text(
+                text = "Account: ${user.email.orEmpty()} · Mobile: ${user.mobileNumber.orEmpty()}",
+                style = MaterialTheme.typography.bodySmall,
+                color = RemoteTextMuted,
+            )
+            if (statusNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = RemoteCyanGlow.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = statusNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RemoteCyanGlow,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onDismissNotice) {
+                            Text("OK", color = RemoteCyanGlow)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnlineDeviceControlCard(
+    node: OnlineDeviceNode,
+    isThisDevice: Boolean,
+    busy: Boolean,
+    onSendCommand: (ParentalCommandAction) -> Unit,
+    onConnectLan: () -> Unit,
+) {
+    GlassNavyCard(
+        cornerRadius = 16.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("online_device_card_${node.deviceId}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = platformIcon(node.platformEnum()),
+                    contentDescription = node.platformEnum().label,
+                    tint = if (node.online) RemoteCyanGlow else RemoteOfflineSlate,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isThisDevice) "${node.deviceName} (This Device)" else node.deviceName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = RemoteTextPrimary,
+                    )
+                    val batteryText = if (node.batteryPercent in 0..100) "${node.batteryPercent}% batt" else "Online synced"
+                    val lanText = if (node.localIp.isNotBlank() && node.hostPort in 1..65535) {
+                        "${node.localIp}:${node.hostPort}"
+                    } else {
+                        "Cloud only"
+                    }
+                    Text(
+                        text = "$lanText · $batteryText · ${node.accountTier}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RemoteTextMuted,
+                    )
+                }
+                StatusBadge(
+                    text = if (node.online) "Online" else "Offline",
+                    textColor = if (node.online) RemoteOnlineGreen else RemoteTextMuted,
+                    containerColor = if (node.online) RemoteOnlineGreenContainer else RemoteOfflineSlateContainer,
+                )
+            }
+
+            if (!isThisDevice) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (node.localIp.isNotBlank() && node.hostPort in 1..65535) {
+                        OutlinedButton(
+                            onClick = onConnectLan,
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, RemoteCyanGlow),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(16.dp), tint = RemoteCyanGlow)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Connect LAN", color = RemoteCyanGlow)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onSendCommand(ParentalCommandAction.LOCK_DEVICE) },
+                        enabled = !busy,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lock")
+                    }
+                    OutlinedButton(
+                        onClick = { onSendCommand(ParentalCommandAction.WAKE_SCREEN) },
+                        enabled = !busy,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Filled.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Wake")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onSendCommand(
+                                if (node.downtimeEnabled) ParentalCommandAction.DISABLE_DOWNTIME
+                                else ParentalCommandAction.ENABLE_DOWNTIME,
+                            )
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Filled.Nightlight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (node.downtimeEnabled) "End Downtime" else "Downtime")
+                    }
+                    OutlinedButton(
+                        onClick = { onSendCommand(ParentalCommandAction.PING_ONLINE) },
+                        enabled = !busy,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ping")
+                    }
+                }
+            }
+        }
+    }
+}
+
 

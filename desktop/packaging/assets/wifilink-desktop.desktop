@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WiFiLink Desktop
+GenericName=Linux Remote Desktop Companion
+Comment=Remote desktop control, screen sharing, and file management for Android
+Exec=/usr/bin/wifilink-desktop
+Icon=wifilink-desktop
+Terminal=false
+Categories=Network;RemoteAccess;Utility;
+Keywords=remote;desktop;wayland;x11;android;wifilink;
+StartupNotify=true

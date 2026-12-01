@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+HERE="$(dirname "$(readlink -f "${0}")")"
+export PYTHONPATH="${HERE}/usr/lib/wifilink-desktop${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m wifilink_desktop.app "$@"

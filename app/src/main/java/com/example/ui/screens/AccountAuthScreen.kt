@@ -21,14 +21,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.core.firebase.FirebaseClientProvider
 import com.example.core.model.AccountRole
 import com.example.core.model.AuthenticatedUser
 import com.example.core.model.ThemePreference
@@ -86,6 +89,9 @@ fun AccountAuthScreen(
     savedAccounts: List<AuthenticatedUser> = emptyList(),
     onSwitchAccount: (String) -> Unit = {},
     onDeleteAccount: (String) -> Unit = {},
+    onGoogleNormalSignIn: () -> Unit = {},
+    onGoogleAdvancedSignIn: (String) -> Unit = {},
+    onLinkMobileForAdvanced: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
@@ -195,11 +201,13 @@ fun AccountAuthScreen(
                 item {
                     SignedInProfileCard(
                         user = currentUser,
+                        authBusy = authBusy,
                         showAddForm = showAddOrLoginForm,
                         onToggleAddForm = {
                             showAddOrLoginForm = !showAddOrLoginForm
                             onClearFeedback()
                         },
+                        onLinkMobileForAdvanced = onLinkMobileForAdvanced,
                         onLogout = {
                             activationCode = ""
                             activationVerified = false
@@ -225,6 +233,13 @@ fun AccountAuthScreen(
             }
 
             if (currentUser == null || showAddOrLoginForm) {
+                item {
+                    GoogleOnlineAccountCard(
+                        authBusy = authBusy,
+                        onGoogleNormalSignIn = onGoogleNormalSignIn,
+                        onGoogleAdvancedSignIn = onGoogleAdvancedSignIn,
+                    )
+                }
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -559,14 +574,121 @@ fun AccountAuthScreen(
 }
 
 @Composable
+private fun GoogleOnlineAccountCard(
+    authBusy: Boolean,
+    onGoogleNormalSignIn: () -> Unit,
+    onGoogleAdvancedSignIn: (String) -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    var mobileInput by remember { mutableStateOf("") }
+    val normalizedPhone = FirebaseClientProvider.normalizeMobileNumber(mobileInput)
+    val isPhoneValid = FirebaseClientProvider.isValidMobileNumber(normalizedPhone)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("google_online_account_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text(
+                        text = "Online Mode · Google Parental Control",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "Connect devices online & on Wi-Fi using the same Google email and mobile number.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Button(
+                onClick = onGoogleNormalSignIn,
+                enabled = !authBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("google_normal_signin_button"),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Continue with Google (Normal)")
+            }
+
+            OutlinedTextField(
+                value = mobileInput,
+                onValueChange = { input ->
+                    if (input.length <= 20) mobileInput = input
+                },
+                label = { Text("Mobile Number (for Advanced Account)") },
+                placeholder = { Text("+15551234567") },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.PhoneAndroid, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                supportingText = {
+                    val text = when {
+                        mobileInput.isBlank() -> "Only devices with the exact same Google email & mobile number connect as Advanced."
+                        isPhoneValid -> "Valid mobile format · Unlocks Online Parental & Remote Control"
+                        else -> "Enter 7–16 digits (optional + country code)"
+                    }
+                    Text(
+                        text = text,
+                        color = if (mobileInput.isNotBlank() && !isPhoneValid) {
+                            statusColors.danger
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("google_mobile_number_input"),
+            )
+
+            OutlinedButton(
+                onClick = { onGoogleAdvancedSignIn(normalizedPhone) },
+                enabled = !authBusy && isPhoneValid,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("google_advanced_signin_button"),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Continue with Google + Mobile (Advanced)")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SignedInProfileCard(
     user: AuthenticatedUser,
+    authBusy: Boolean,
     showAddForm: Boolean,
     onToggleAddForm: () -> Unit,
+    onLinkMobileForAdvanced: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
     val isAdv = user.role == AccountRole.ADVANCED
+    var upgradeMobileInput by remember { mutableStateOf("") }
+    val normalizedUpgradePhone = FirebaseClientProvider.normalizeMobileNumber(upgradeMobileInput)
+    val isUpgradePhoneValid = FirebaseClientProvider.isValidMobileNumber(normalizedUpgradePhone)
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -591,7 +713,7 @@ private fun SignedInProfileCard(
                         modifier = Modifier.testTag("signed_in_username"),
                     )
                     StatusBadge(
-                        text = user.role.label,
+                        text = if (user.isGoogleLinked) "${user.role.label} · Online" else user.role.label,
                         textColor = if (isAdv) MaterialTheme.colorScheme.primary else statusColors.healthy,
                         containerColor = if (isAdv) MaterialTheme.colorScheme.primaryContainer else statusColors.healthyContainer,
                         icon = if (isAdv) Icons.Filled.VerifiedUser else Icons.Filled.Person,
@@ -600,15 +722,61 @@ private fun SignedInProfileCard(
                 }
             }
 
+            if (user.isGoogleLinked) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    user.email?.let { email ->
+                        Text(
+                            text = "Google Email: $email",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("signed_in_google_email"),
+                        )
+                    }
+                    if (!user.mobileNumber.isNullOrBlank()) {
+                        Text(
+                            text = "Linked Mobile: ${user.mobileNumber}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("signed_in_google_mobile"),
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = if (isAdv) {
-                    "Access: Speed Monitor, History, Network Info & full Remote Control / Host tools."
+                    "Access: Speed Monitor, History, Network Info & full Remote / Online Parental Control."
                 } else {
                     "Access: Speed Monitor, History & Network Info (Remote Control locked)."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            if (user.isGoogleLinked && !isAdv) {
+                OutlinedTextField(
+                    value = upgradeMobileInput,
+                    onValueChange = { if (it.length <= 20) upgradeMobileInput = it },
+                    label = { Text("Link Mobile Number to Unlock Advanced") },
+                    placeholder = { Text("+15551234567") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upgrade_mobile_number_input"),
+                )
+                Button(
+                    onClick = { onLinkMobileForAdvanced(normalizedUpgradePhone) },
+                    enabled = !authBusy && isUpgradePhoneValid,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("upgrade_mobile_advanced_button"),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Verify Mobile & Unlock Advanced")
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -637,7 +805,7 @@ private fun SignedInProfileCard(
                         .testTag("logout_button"),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Icon(Icons.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Sign Out")
                 }

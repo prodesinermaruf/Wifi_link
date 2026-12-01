@@ -55,6 +55,8 @@ sealed interface ControlMessage {
         val nonce: String,
         val protocolVersion: Int = 1,
         val accountName: String? = null,
+        val accountEmail: String? = null,
+        val accountMobile: String? = null,
     ) : ControlMessage
 
     @Serializable
@@ -103,6 +105,8 @@ sealed interface ControlMessage {
         val maxHeight: Int? = null,
         val requestHighFpsCapture: Boolean = false,
         val preferFastUiMirror: Boolean? = null,
+        val monitorIndex: Int? = null,
+        val targetFps: Int? = null,
     ) : ControlMessage
 
     @Serializable
@@ -142,6 +146,7 @@ sealed interface ControlMessage {
         val yNorm: Float,
         val button: Int = 1, // 1=primary/left, 2=secondary/right, 3=middle
         val longPress: Boolean = false,
+        val clickCount: Int = 1,
     ) : ControlMessage
 
     @Serializable
@@ -231,6 +236,7 @@ sealed interface ControlMessage {
         val freeBytes: Long = 0L,
         val totalBytes: Long = 0L,
         val storageRootPath: String? = null,
+        val bookmarks: List<BookmarkFolder> = emptyList(),
     ) : ControlMessage
 
     @Serializable
@@ -311,6 +317,102 @@ sealed interface ControlMessage {
     ) : ControlMessage
 
     @Serializable
+    @SerialName("file_search_request")
+    data class FileSearchRequest(
+        val query: String,
+        val relativePath: String = "",
+        val bookmarkId: String? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("file_transfer_cancel")
+    data class FileTransferCancel(
+        val transferId: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("system_info_request")
+    data object SystemInfoRequest : ControlMessage
+
+    @Serializable
+    @SerialName("system_info_response")
+    data class SystemInfoResponse(
+        val hostname: String = "",
+        val distro: String = "",
+        val osVersion: String = "",
+        val kernelVersion: String = "",
+        val cpuPercent: Float = 0f,
+        val cpuCores: Int = 1,
+        val ramUsedBytes: Long = 0L,
+        val ramTotalBytes: Long = 0L,
+        val diskUsedBytes: Long = 0L,
+        val diskTotalBytes: Long = 0L,
+        val batteryPercent: Int? = null,
+        val isCharging: Boolean = false,
+        val wifiSsid: String? = null,
+        val interfaceName: String? = null,
+        val ipAddresses: List<String> = emptyList(),
+        val uptimeSeconds: Long = 0L,
+        val monitors: List<DisplayMonitorInfo> = emptyList(),
+        val runningAppsCount: Int = 0,
+        val captureBackend: String = "",
+        val inputBackend: String = "",
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("window_list_request")
+    data object WindowListRequest : ControlMessage
+
+    @Serializable
+    @SerialName("window_list_response")
+    data class WindowListResponse(
+        val windows: List<DesktopWindowSummary> = emptyList(),
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("window_action_request")
+    data class WindowActionRequest(
+        val action: WindowControlAction,
+        val windowId: String,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("process_list_request")
+    data object ProcessListRequest : ControlMessage
+
+    @Serializable
+    @SerialName("process_list_response")
+    data class ProcessListResponse(
+        val processes: List<DesktopProcessSummary> = emptyList(),
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("permission_policy_status")
+    data class PermissionPolicyStatus(
+        val allowScreenShare: Boolean = true,
+        val allowRemoteInput: Boolean = true,
+        val allowFileAccess: Boolean = true,
+        val allowAppControl: Boolean = true,
+        val sessionLocked: Boolean = false,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("permission_policy_update")
+    data class PermissionPolicyUpdate(
+        val allowScreenShare: Boolean? = null,
+        val allowRemoteInput: Boolean? = null,
+        val allowFileAccess: Boolean? = null,
+        val allowAppControl: Boolean? = null,
+        val sessionLocked: Boolean? = null,
+    ) : ControlMessage
+
+    @Serializable
+    @SerialName("disconnect_all")
+    data class DisconnectAllNotice(
+        val reason: String = "Disconnected all devices by user",
+    ) : ControlMessage
+
+    @Serializable
     @SerialName("disconnect")
     data class DisconnectNotice(
         val reason: String,
@@ -328,6 +430,50 @@ enum class RemoteFileAction {
     MOVE,
     DELETE,
 }
+
+@Serializable
+enum class WindowControlAction {
+    FOCUS,
+    MINIMIZE,
+    MAXIMIZE,
+    CLOSE,
+}
+
+@Serializable
+data class BookmarkFolder(
+    val id: String,
+    val label: String,
+    val relativePath: String,
+)
+
+@Serializable
+data class DisplayMonitorInfo(
+    val index: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val isPrimary: Boolean = false,
+)
+
+@Serializable
+data class DesktopWindowSummary(
+    val windowId: String,
+    val title: String,
+    val appName: String = "",
+    val pid: Int = 0,
+    val isMinimized: Boolean = false,
+    val isMaximized: Boolean = false,
+    val isActive: Boolean = false,
+)
+
+@Serializable
+data class DesktopProcessSummary(
+    val pid: Int,
+    val name: String,
+    val cpuPercent: Float = 0f,
+    val memoryBytes: Long = 0L,
+    val command: String = "",
+)
 
 @Serializable
 data class RemoteFileEntry(

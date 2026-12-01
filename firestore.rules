@@ -1,0 +1,196 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return hasVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPhone(phone) {
+      return phone is string && phone.matches('^\\+?[0-9]{7,16}$');
+    }
+
+    function emailMatchesToken(data) {
+      return data.email is string &&
+             data.email.size() >= 3 &&
+             data.email.size() <= 254 &&
+             data.email == request.auth.token.email.lower();
+    }
+
+    function isValidUserAccountProfile(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'email', 'displayName', 'mobileNumber', 'accountTier', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'displayName', 'mobileNumber', 'accountTier', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             emailMatchesToken(data) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.accountTier in ['NORMAL', 'ADVANCED'] &&
+             ((data.accountTier == 'NORMAL' && (data.mobileNumber == '' || isValidPhone(data.mobileNumber))) ||
+              (data.accountTier == 'ADVANCED' && isValidPhone(data.mobileNumber))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOnlineDevice(data, userId, deviceId) {
+      return data.keys().hasAll([
+               'userId', 'email', 'mobileNumber', 'accountTier', 'deviceId', 'deviceName',
+               'platform', 'hostPort', 'fingerprint', 'online', 'downtimeEnabled',
+               'dailyLimitMinutes', 'screenLocked', 'lastSeenAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'mobileNumber', 'accountTier', 'deviceId', 'deviceName',
+               'platform', 'localIp', 'hostPort', 'fingerprint', 'online', 'batteryPercent',
+               'activeAppName', 'downtimeEnabled', 'dailyLimitMinutes', 'screenLocked', 'lastSeenAt'
+             ]) &&
+             data.userId == userId &&
+             emailMatchesToken(data) &&
+             data.accountTier in ['NORMAL', 'ADVANCED'] &&
+             ((data.accountTier == 'NORMAL' && (data.mobileNumber == '' || isValidPhone(data.mobileNumber))) ||
+              (data.accountTier == 'ADVANCED' && isValidPhone(data.mobileNumber))) &&
+             data.deviceId == deviceId &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+             data.platform in ['ANDROID_PHONE', 'ANDROID_TABLET', 'ANDROID_DEX', 'LINUX_DESKTOP', 'DESKTOP'] &&
+             (!('localIp' in data) || (data.localIp is string && data.localIp.size() <= 64)) &&
+             data.hostPort is int && data.hostPort >= 0 && data.hostPort <= 65535 &&
+             data.fingerprint is string && data.fingerprint.size() <= 128 &&
+             data.online is bool &&
+             (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= -1 && data.batteryPercent <= 100)) &&
+             (!('activeAppName' in data) || (data.activeAppName is string && data.activeAppName.size() <= 120)) &&
+             data.downtimeEnabled is bool &&
+             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 1440 &&
+             data.screenLocked is bool &&
+             data.lastSeenAt is timestamp && data.lastSeenAt <= request.time;
+    }
+
+    function isValidParentalCommand(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'email', 'mobileNumber', 'targetDeviceId', 'senderDeviceId',
+               'action', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'mobileNumber', 'targetDeviceId', 'senderDeviceId',
+               'action', 'status', 'payloadNote', 'dailyLimitMinutes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             emailMatchesToken(data) &&
+             isValidPhone(data.mobileNumber) &&
+             isValidId(data.targetDeviceId) &&
+             isValidId(data.senderDeviceId) &&
+             data.action in ['LOCK_DEVICE', 'WAKE_SCREEN', 'ENABLE_DOWNTIME', 'DISABLE_DOWNTIME', 'SYNC_POLICY', 'PING_ONLINE'] &&
+             data.status in ['PENDING', 'COMPLETED', 'REJECTED'] &&
+             (!('payloadNote' in data) || (data.payloadNote is string && data.payloadNote.size() <= 256)) &&
+             (!('dailyLimitMinutes' in data) || (data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 1440)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function ownerHasAdvancedMobileMatch(userId, incomingData) {
+      let profile = get(/databases/$(database)/documents/users/$(userId)).data;
+      return profile.accountTier == 'ADVANCED' &&
+             profile.email == request.auth.token.email.lower() &&
+             isValidPhone(profile.mobileNumber) &&
+             profile.mobileNumber == incomingData.mobileNumber;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserAccountProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserAccountProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'mobileNumber', 'accountTier', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /online_devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidOnlineDevice(incoming(), userId, deviceId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidOnlineDevice(incoming(), userId, deviceId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().email == existing().email &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'mobileNumber', 'accountTier', 'deviceName', 'platform',
+                           'localIp', 'hostPort', 'fingerprint', 'online',
+                           'batteryPercent', 'activeAppName', 'downtimeEnabled',
+                           'dailyLimitMinutes', 'screenLocked', 'lastSeenAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /parental_commands/{commandId} {
+        allow get: if isOwner(userId) && isValidId(commandId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(commandId) &&
+                         isValidParentalCommand(incoming(), userId) &&
+                         incoming().status == 'PENDING' &&
+                         ownerHasAdvancedMobileMatch(userId, incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(commandId) &&
+                         isValidParentalCommand(incoming(), userId) &&
+                         !(existing().status in ['COMPLETED', 'REJECTED']) &&
+                         incoming().userId == existing().userId &&
+                         incoming().email == existing().email &&
+                         incoming().mobileNumber == existing().mobileNumber &&
+                         incoming().targetDeviceId == existing().targetDeviceId &&
+                         incoming().senderDeviceId == existing().senderDeviceId &&
+                         incoming().action == existing().action &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+    }
+  }
+}

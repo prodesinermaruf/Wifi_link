@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "UserAccountProfile",
+      "description": "Authenticated Google account profile storing account tier (NORMAL vs ADVANCED) and linked mobile number for strict same-account parental control access.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in Google account owner."
+        },
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase verified Google account email."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the WiFiLink account dashboard."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Normalized mobile phone number (required for ADVANCED tier; empty string for NORMAL tier)."
+        },
+        "accountTier": {
+          "type": "string",
+          "enum": ["NORMAL", "ADVANCED"],
+          "description": "Account access tier: NORMAL (Google email only) or ADVANCED (Google email + mobile number)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "mobileNumber",
+        "accountTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineDeviceNode": {
+      "title": "OnlineDeviceNode",
+      "description": "Device registered under a user's verified Google email and mobile number for online presence and parental control.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase verified Google email matching owner token."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Normalized mobile phone number linked to the device session."
+        },
+        "accountTier": {
+          "type": "string",
+          "enum": ["NORMAL", "ADVANCED"],
+          "description": "Device session tier."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Sanitized peerId identifying this device node."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Human-readable device label."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["ANDROID_PHONE", "ANDROID_TABLET", "ANDROID_DEX", "LINUX_DESKTOP", "DESKTOP"],
+          "description": "Device platform enum matching DevicePlatform."
+        },
+        "localIp": {
+          "type": "string",
+          "description": "Optional LAN IPv4 address for direct TLS pairing when on the same Wi-Fi."
+        },
+        "hostPort": {
+          "type": "integer",
+          "description": "Host TLS port (0 if offline/unavailable)."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "TLS certificate SHA-256 fingerprint for peer verification."
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Whether the device is currently online."
+        },
+        "batteryPercent": {
+          "type": "integer",
+          "description": "Last reported battery percentage (-1 if unknown)."
+        },
+        "activeAppName": {
+          "type": "string",
+          "description": "Last detected foreground app label."
+        },
+        "downtimeEnabled": {
+          "type": "boolean",
+          "description": "Whether parental downtime mode is active on the device."
+        },
+        "dailyLimitMinutes": {
+          "type": "integer",
+          "description": "Daily screen time limit in minutes (0..1440)."
+        },
+        "screenLocked": {
+          "type": "boolean",
+          "description": "Whether a remote lock command was recently applied."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "mobileNumber",
+        "accountTier",
+        "deviceId",
+        "deviceName",
+        "platform",
+        "hostPort",
+        "fingerprint",
+        "online",
+        "downtimeEnabled",
+        "dailyLimitMinutes",
+        "screenLocked",
+        "lastSeenAt"
+      ]
+    },
+    "OnlineParentalCommand": {
+      "title": "OnlineParentalCommand",
+      "description": "Remote parental control command exchanged exclusively between ADVANCED devices sharing the exact same Google email and mobile number.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase verified Google email."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Verified mobile number required for ADVANCED remote parental control."
+        },
+        "targetDeviceId": {
+          "type": "string",
+          "description": "Target deviceId that should execute this command."
+        },
+        "senderDeviceId": {
+          "type": "string",
+          "description": "Controller deviceId that issued this command."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "LOCK_DEVICE",
+            "WAKE_SCREEN",
+            "ENABLE_DOWNTIME",
+            "DISABLE_DOWNTIME",
+            "SYNC_POLICY",
+            "PING_ONLINE"
+          ],
+          "description": "Parental control action type."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "COMPLETED", "REJECTED"],
+          "description": "Command execution status."
+        },
+        "payloadNote": {
+          "type": "string",
+          "description": "Optional note or reason."
+        },
+        "dailyLimitMinutes": {
+          "type": "integer",
+          "description": "Optional daily screen time limit in minutes (0..1440)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "mobileNumber",
+        "targetDeviceId",
+        "senderDeviceId",
+        "action",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountProfile" },
+      "description": "Owner-isolated Google account profile with NORMAL/ADVANCED tier and linked mobile number."
+    },
+    "/users/{userId}/online_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/OnlineDeviceNode" },
+      "description": "Online devices belonging to the signed-in Google email and mobile number."
+    },
+    "/users/{userId}/parental_commands/{commandId}": {
+      "schema": { "$ref": "#/entities/OnlineParentalCommand" },
+      "description": "Online parental control commands restricted to ADVANCED devices sharing the exact same Google email and mobile number."
+    }
+  }
+}

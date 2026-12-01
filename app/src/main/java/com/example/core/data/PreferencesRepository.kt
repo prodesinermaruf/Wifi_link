@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -56,6 +57,11 @@ data class AppPreferences(
     val screenTimeDowntimeEnabled: Boolean = false,
     val screenTimeBlockedPackages: Set<String> = emptySet(),
     val localStorageTreeUri: String? = null,
+    val cursorSensitivity: Float = 1.0f,
+    val targetFps: Int = 30,
+    val relayEnabled: Boolean = false,
+    val relayUrl: String = "",
+    val relayRoomToken: String = "",
 )
 
 class PreferencesRepository(
@@ -86,6 +92,11 @@ class PreferencesRepository(
         val SCREEN_TIME_DOWNTIME_ENABLED = booleanPreferencesKey("screen_time_downtime_enabled")
         val SCREEN_TIME_BLOCKED_PACKAGES = stringSetPreferencesKey("screen_time_blocked_packages")
         val LOCAL_STORAGE_TREE_URI = stringPreferencesKey("local_storage_tree_uri")
+        val CURSOR_SENSITIVITY = floatPreferencesKey("cursor_sensitivity")
+        val TARGET_FPS = intPreferencesKey("target_fps")
+        val RELAY_ENABLED = booleanPreferencesKey("relay_enabled")
+        val RELAY_URL = stringPreferencesKey("relay_url")
+        val RELAY_ROOM_TOKEN = stringPreferencesKey("relay_room_token")
     }
 
     private val defaultDeviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
@@ -117,6 +128,11 @@ class PreferencesRepository(
             screenTimeDowntimeEnabled = prefs[Keys.SCREEN_TIME_DOWNTIME_ENABLED] ?: false,
             screenTimeBlockedPackages = prefs[Keys.SCREEN_TIME_BLOCKED_PACKAGES] ?: emptySet(),
             localStorageTreeUri = prefs[Keys.LOCAL_STORAGE_TREE_URI]?.takeIf { it.isNotBlank() },
+            cursorSensitivity = (prefs[Keys.CURSOR_SENSITIVITY] ?: 1.0f).coerceIn(0.4f, 3.0f),
+            targetFps = (prefs[Keys.TARGET_FPS] ?: 30).coerceIn(10, 60),
+            relayEnabled = prefs[Keys.RELAY_ENABLED] ?: false,
+            relayUrl = prefs[Keys.RELAY_URL].orEmpty(),
+            relayRoomToken = prefs[Keys.RELAY_ROOM_TOKEN].orEmpty(),
         )
     }
 
@@ -265,6 +281,24 @@ class PreferencesRepository(
             } else {
                 prefs[Keys.LOCAL_STORAGE_TREE_URI] = uriString
             }
+        }
+    }
+
+    suspend fun setCursorSensitivity(sensitivity: Float) {
+        val clamped = sensitivity.coerceIn(0.4f, 3.0f)
+        context.wifiLinkDataStore.edit { it[Keys.CURSOR_SENSITIVITY] = clamped }
+    }
+
+    suspend fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(10, 60)
+        context.wifiLinkDataStore.edit { it[Keys.TARGET_FPS] = clamped }
+    }
+
+    suspend fun setRelayConfig(enabled: Boolean, url: String, roomToken: String) {
+        context.wifiLinkDataStore.edit { prefs ->
+            prefs[Keys.RELAY_ENABLED] = enabled
+            prefs[Keys.RELAY_URL] = url.trim()
+            prefs[Keys.RELAY_ROOM_TOKEN] = roomToken.trim()
         }
     }
 }

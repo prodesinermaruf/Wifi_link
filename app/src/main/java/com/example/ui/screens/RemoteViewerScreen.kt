@@ -121,6 +121,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.runtime.mutableIntStateOf
+import com.example.core.model.DisplayMonitorInfo
 import com.example.controller.MediaCodecVideoDecoder
 import com.example.core.model.ActiveAppInfo
 import com.example.core.model.AppControlSupport
@@ -156,6 +161,12 @@ fun RemoteViewerScreen(
     activeRemoteApp: ActiveAppInfo? = null,
     initialViewOnly: Boolean = false,
     remoteAudioState: RemoteAudioState = RemoteAudioState(),
+    monitors: List<DisplayMonitorInfo> = emptyList(),
+    selectedMonitorIndex: Int = 0,
+    cursorSensitivity: Float = 1.0f,
+    targetFps: Int = 30,
+    onSelectMonitor: (Int) -> Unit = {},
+    onSetTargetFps: (Int) -> Unit = {},
     onToggleRealtimeAudio: () -> Unit = {},
     onToggleAudioRecord: () -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
@@ -178,7 +189,22 @@ fun RemoteViewerScreen(
     var showPowerChoices by remember { mutableStateOf(false) }
     var showSessionDetails by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
+    var fullscreenMode by remember { mutableStateOf(false) }
+    var ctrlSticky by remember { mutableStateOf(false) }
+    var altSticky by remember { mutableStateOf(false) }
+    var shiftSticky by remember { mutableStateOf(false) }
+    var superSticky by remember { mutableStateOf(false) }
+    var currentFpsSetting by remember(targetFps) { mutableIntStateOf(targetFps) }
     var textDraft by remember { mutableStateOf("") }
+
+    fun activeMetaMask(): Int {
+        var meta = 0
+        if (ctrlSticky) meta = meta or AndroidKeyEvent.META_CTRL_ON
+        if (altSticky) meta = meta or AndroidKeyEvent.META_ALT_ON
+        if (shiftSticky) meta = meta or AndroidKeyEvent.META_SHIFT_ON
+        if (superSticky) meta = meta or AndroidKeyEvent.META_META_ON
+        return meta
+    }
 
     // Auto-transparency state: bright on touch/interaction, translucent ghost when idle
     var lastHudInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -389,12 +415,13 @@ fun RemoteViewerScreen(
             }
         }
 
-        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (never overlaps controller status bar)
+        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (or edge-to-edge fullscreen when enabled)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .then(
+                    if (fullscreenMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding(),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             val canvasModifier = if (containerAspect > remoteAspectRatio) {
@@ -689,8 +716,9 @@ fun RemoteViewerScreen(
                                             }
                                         }
                                         if (stepDist > 0.5f) {
-                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f).coerceIn(0f, 1f)
-                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f).coerceIn(0f, 1f)
+                                            val sens = cursorSensitivity.coerceIn(0.4f, 3.0f)
+                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f * sens).coerceIn(0f, 1f)
+                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f * sens).coerceIn(0f, 1f)
                                             val now = System.currentTimeMillis()
                                             if (now - lastMoveSentMs >= 14L) {
                                                 lastMoveSentMs = now
@@ -1192,6 +1220,70 @@ fun RemoteViewerScreen(
                                     )
                                 }
                             }
+
+                            // Desktop Monitor Selector + Adaptive FPS Controls
+                            if (isDesktopPeer) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("viewer_desktop_stream_controls"),
+                                ) {
+                                    if (monitors.size > 1) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        ) {
+                                            monitors.forEach { mon ->
+                                                FilterChip(
+                                                    selected = mon.index == selectedMonitorIndex,
+                                                    onClick = {
+                                                        touchHud()
+                                                        onSelectMonitor(mon.index)
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Filled.Monitor, null, modifier = Modifier.size(14.dp))
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            "${mon.name} (${mon.width}x${mon.height})",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("monitor_chip_${mon.index}"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "FPS:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF9CA3AF),
+                                        )
+                                        listOf(15, 30, 60).forEach { fpsOpt ->
+                                            FilterChip(
+                                                selected = currentFpsSetting == fpsOpt,
+                                                onClick = {
+                                                    touchHud()
+                                                    currentFpsSetting = fpsOpt
+                                                    onSetTargetFps(fpsOpt)
+                                                    onSendInput(
+                                                        ControlMessage.StreamControl(
+                                                            requestKeyframe = true,
+                                                            targetFps = fpsOpt,
+                                                            requestHighFpsCapture = fpsOpt >= 45,
+                                                        ),
+                                                    )
+                                                },
+                                                label = { Text("$fpsOpt", style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("viewer_fps_chip_$fpsOpt"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1302,7 +1394,10 @@ fun RemoteViewerScreen(
                                 )
                                 if (isDesktopPeer) {
                                     AssistChip(
-                                        onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_TAB)) },
+                                        onClick = {
+                                            val meta = activeMetaMask()
+                                            onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_TAB, metaState = meta))
+                                        },
                                         label = { Text("Tab", style = MaterialTheme.typography.labelSmall) },
                                         modifier = Modifier.testTag("desktop_tab_chip"),
                                     )
@@ -1320,6 +1415,83 @@ fun RemoteViewerScreen(
                                         label = { Text("Right Click", style = MaterialTheme.typography.labelSmall) },
                                         leadingIcon = { Icon(Icons.Filled.Mouse, null, Modifier.size(14.dp)) },
                                         modifier = Modifier.testTag("desktop_right_click_chip"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputTap(
+                                                    xNorm = cursorNormX,
+                                                    yNorm = cursorNormY,
+                                                    button = 1,
+                                                    clickCount = 2,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Double Click", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_double_click_chip"),
+                                    )
+                                    FilterChip(
+                                        selected = ctrlSticky,
+                                        onClick = { ctrlSticky = !ctrlSticky },
+                                        label = { Text("Ctrl", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_ctrl"),
+                                    )
+                                    FilterChip(
+                                        selected = altSticky,
+                                        onClick = { altSticky = !altSticky },
+                                        label = { Text("Alt", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_alt"),
+                                    )
+                                    FilterChip(
+                                        selected = shiftSticky,
+                                        onClick = { shiftSticky = !shiftSticky },
+                                        label = { Text("Shift", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_shift"),
+                                    )
+                                    FilterChip(
+                                        selected = superSticky,
+                                        onClick = { superSticky = !superSticky },
+                                        label = { Text("Super", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_super"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_C,
+                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Ctrl+C", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_copy"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_V,
+                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Ctrl+V", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_paste"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_TAB,
+                                                    metaState = AndroidKeyEvent.META_ALT_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Alt+Tab", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_alttab"),
                                     )
                                 }
                             }
@@ -1601,6 +1773,18 @@ fun RemoteViewerScreen(
                                     onClick = {
                                         touchHud()
                                         showPowerChoices = !showPowerChoices
+                                    },
+                                )
+                                AirDroidHudButton(
+                                    icon = if (fullscreenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    contentDescription = if (fullscreenMode) "Exit Fullscreen" else "Fullscreen Display",
+                                    active = fullscreenMode,
+                                    size = 28.dp,
+                                    iconSize = 14.dp,
+                                    testTag = "viewer_fullscreen_button",
+                                    onClick = {
+                                        touchHud()
+                                        fullscreenMode = !fullscreenMode
                                     },
                                 )
                                 AirDroidHudButton(

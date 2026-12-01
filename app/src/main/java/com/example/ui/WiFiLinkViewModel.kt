@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.WiFiLinkApplication
@@ -10,6 +11,14 @@ import com.example.core.data.AuthResult
 import com.example.core.data.ConnectionHistoryEntity
 import com.example.core.data.SpeedTestResultEntity
 import com.example.core.data.TrustedPeerEntity
+import com.example.core.firebase.FirebaseClientProvider
+import com.example.core.firebase.GoogleAuthHelper
+import com.example.core.firebase.OnlineAccountTier
+import com.example.core.firebase.OnlineDeviceNode
+import com.example.core.firebase.OnlinePresenceSnapshot
+import com.example.core.firebase.ParentalCommandAction
+import com.example.core.firebase.UserAccountProfile
+import com.example.core.firebase.authStateFlow
 import com.example.core.model.AccountRole
 import com.example.core.model.ActiveAppInfo
 import com.example.core.model.AudioRecordingItem
@@ -17,11 +26,14 @@ import com.example.core.model.AudioSourceMode
 import com.example.core.model.AuthenticatedUser
 import com.example.core.model.ConnectionState
 import com.example.core.model.ControlMessage
+import com.example.core.model.DesktopProcessSummary
+import com.example.core.model.DesktopWindowSummary
 import com.example.core.model.DevicePlatform
 import com.example.core.model.DiscoveredPeer
 import com.example.core.model.FileTransferProgress
 import com.example.core.model.IncomingPairingRequest
 import com.example.core.model.InstalledAppSummary
+import com.example.core.model.WindowControlAction
 import com.example.core.model.LiveSpeedState
 import com.example.core.model.ManualTargetParseResult
 import com.example.core.model.ManualTargetParser
@@ -46,6 +58,7 @@ import com.example.core.security.DeviceCryptoIdentity
 import com.example.host.AccessibilityBridge
 import com.example.host.DeviceManagementHelper
 import com.example.host.HostForegroundService
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -55,12 +68,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WiFiLinkViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,6 +102,31 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     private val _authBusy = MutableStateFlow(false)
     val authBusy: StateFlow<Boolean> = _authBusy.asStateFlow()
+
+    private val firebaseAuth = FirebaseClientProvider.getAuth(appContext)
+    private val firebaseUserFlow: StateFlow<FirebaseUser?> =
+        (firebaseAuth?.authStateFlow() ?: flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.Eagerly, firebaseAuth?.currentUser)
+
+    val firebaseUserProfile: StateFlow<UserAccountProfile?> = firebaseUserFlow
+        .flatMapLatest { fbUser ->
+            if (fbUser == null) flowOf(null)
+            else container.onlineParentalRepository.observeUserProfile(fbUser.uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val onlineDevices: StateFlow<List<OnlineDeviceNode>> = firebaseUserFlow
+        .flatMapLatest { fbUser ->
+            if (fbUser == null) flowOf(emptyList())
+            else container.onlineParentalRepository.observeOnlineDevices(fbUser.uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _onlineCommandBusy = MutableStateFlow(false)
+    val onlineCommandBusy: StateFlow<Boolean> = _onlineCommandBusy.asStateFlow()
+
+    private val _onlineStatusNotice = MutableStateFlow<String?>(null)
+    val onlineStatusNotice: StateFlow<String?> = _onlineStatusNotice.asStateFlow()
 
     val isAndroidKeystoreActive: Boolean = container.authSecurityManager.isAndroidKeystoreActive()
 
@@ -175,7 +215,14 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
     val remoteFileList: StateFlow<ControlMessage.FileListResponse?> = container.client.remoteFileList
     val remoteFilePreview: StateFlow<ControlMessage.FilePreviewResponse?> = container.client.remoteFilePreview
     val remoteInstalledApps: StateFlow<List<InstalledAppSummary>> = container.client.remoteInstalledApps
+    val remoteSystemInfo: StateFlow<ControlMessage.SystemInfoResponse?> = container.client.remoteSystemInfo
+    val remoteWindows: StateFlow<List<DesktopWindowSummary>> = container.client.remoteWindows
+    val remoteProcesses: StateFlow<List<DesktopProcessSummary>> = container.client.remoteProcesses
+    val remotePermissionPolicy: StateFlow<ControlMessage.PermissionPolicyStatus?> = container.client.remotePermissionPolicy
     val fileTransferState: StateFlow<FileTransferProgress?> = container.client.fileTransferState
+
+    private val _selectedMonitorIndex = MutableStateFlow(0)
+    val selectedMonitorIndex: StateFlow<Int> = _selectedMonitorIndex.asStateFlow()
 
     private val _localBatteryPercent = MutableStateFlow(DeviceManagementHelper.readBatteryPercent(appContext))
     val localBatteryPercent: StateFlow<Int?> = _localBatteryPercent.asStateFlow()
@@ -350,6 +397,178 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+        }
+        // Sync FirebaseUser + Firestore UserAccountProfile into AuthRepository session
+        viewModelScope.launch {
+            combine(firebaseUserFlow, firebaseUserProfile) { fbUser, profile ->
+                fbUser to profile
+            }.collect { (fbUser, profile) ->
+                if (fbUser != null) {
+                    val email = FirebaseClientProvider.normalizeEmail(fbUser.email)
+                        ?: FirebaseClientProvider.normalizeEmail(profile?.email)
+                    if (email != null) {
+                        val phone = profile?.mobileNumber?.takeIf { it.isNotBlank() }
+                        val role = if (profile?.tierEnum() == OnlineAccountTier.ADVANCED &&
+                            FirebaseClientProvider.isValidMobileNumber(phone)
+                        ) {
+                            AccountRole.ADVANCED
+                        } else {
+                            AccountRole.NORMAL
+                        }
+                        val displayName = profile?.displayName?.takeIf { it.isNotBlank() }
+                            ?: fbUser.displayName?.takeIf { it.isNotBlank() }
+                            ?: email
+                        container.authRepository.setGoogleSessionUser(
+                            firebaseUid = fbUser.uid,
+                            email = email,
+                            displayName = displayName,
+                            mobileNumber = phone,
+                            role = role,
+                        )
+                    }
+                } else if (currentUser.value?.isGoogleLinked == true) {
+                    container.authRepository.logout()
+                }
+            }
+        }
+        // Publish Online Device Presence whenever signed into Google Online Mode
+        viewModelScope.launch {
+            combine(
+                currentUser,
+                _identity,
+                preferences,
+                networkReadiness,
+                hostPort,
+                _localBatteryPercent,
+                localActiveApp,
+            ) { values ->
+                val user = values[0] as AuthenticatedUser?
+                val id = values[1] as DeviceCryptoIdentity?
+                val prefs = values[2] as AppPreferences
+                val net = values[3] as NetworkReadiness
+                val port = values[4] as Int?
+                val battery = values[5] as Int?
+                val app = values[6] as ActiveAppInfo?
+                if (user?.isGoogleLinked != true || id == null) {
+                    null
+                } else {
+                    val tier = if (user.role == AccountRole.ADVANCED &&
+                        FirebaseClientProvider.isValidMobileNumber(user.mobileNumber)
+                    ) {
+                        OnlineAccountTier.ADVANCED
+                    } else {
+                        OnlineAccountTier.NORMAL
+                    }
+                    OnlinePresenceSnapshot(
+                        deviceId = id.peerId,
+                        deviceName = prefs.deviceName,
+                        platform = container.lanNetworkMonitor.detectLocalPlatform(),
+                        localIp = net.localIpAddress,
+                        hostPort = port ?: 0,
+                        fingerprint = id.fingerprint,
+                        batteryPercent = battery,
+                        activeAppName = app?.appName,
+                        downtimeEnabled = prefs.screenTimeDowntimeEnabled,
+                        dailyLimitMinutes = prefs.screenTimeDailyLimitMinutes,
+                        screenLocked = false,
+                        accountTier = tier,
+                        mobileNumber = user.mobileNumber.orEmpty(),
+                    )
+                }
+            }.distinctUntilChanged().collect { snapshot ->
+                if (snapshot != null && firebaseAuth?.currentUser != null) {
+                    container.onlineParentalRepository.publishDevicePresence(snapshot, online = true)
+                }
+            }
+        }
+        // Execute incoming Online Parental Commands targeted at this device when email & mobile match
+        viewModelScope.launch {
+            combine(firebaseUserFlow, _identity) { fbUser, id -> fbUser to id }
+                .flatMapLatest { (fbUser, id) ->
+                    if (fbUser == null || id == null) {
+                        flowOf(emptyList())
+                    } else {
+                        container.onlineParentalRepository.observePendingCommands(fbUser.uid, id.peerId)
+                            .map { list -> list.map { cmd -> fbUser.uid to cmd } }
+                    }
+                }
+                .collect { items ->
+                    for ((uid, cmd) in items) {
+                        val user = currentUser.value
+                        val sameEmail = user?.isGoogleLinked == true &&
+                            FirebaseClientProvider.normalizeEmail(user.email) ==
+                            FirebaseClientProvider.normalizeEmail(cmd.email)
+                        val sameMobile = user?.role == AccountRole.ADVANCED &&
+                            FirebaseClientProvider.normalizeMobileNumber(user.mobileNumber) ==
+                            FirebaseClientProvider.normalizeMobileNumber(cmd.mobileNumber) &&
+                            FirebaseClientProvider.isValidMobileNumber(user.mobileNumber)
+
+                        if (!sameEmail || !sameMobile) {
+                            container.onlineParentalRepository.acknowledgeCommand(uid, cmd.id, completed = false)
+                            continue
+                        }
+
+                        var executed = true
+                        val prefs = preferences.value
+                        when (cmd.actionEnum()) {
+                            ParentalCommandAction.LOCK_DEVICE -> {
+                                AccessibilityBridge.dispatchRemoteCommand(
+                                    ControlMessage.InputSystemAction(SystemActionType.LOCK_SCREEN),
+                                )
+                            }
+                            ParentalCommandAction.WAKE_SCREEN -> {
+                                com.example.host.wakeDeviceScreen(appContext)
+                            }
+                            ParentalCommandAction.ENABLE_DOWNTIME -> {
+                                container.preferencesRepository.setScreenTimePolicy(
+                                    dailyLimitMinutes = prefs.screenTimeDailyLimitMinutes,
+                                    downtimeEnabled = true,
+                                    blockedPackages = prefs.screenTimeBlockedPackages,
+                                )
+                            }
+                            ParentalCommandAction.DISABLE_DOWNTIME -> {
+                                container.preferencesRepository.setScreenTimePolicy(
+                                    dailyLimitMinutes = prefs.screenTimeDailyLimitMinutes,
+                                    downtimeEnabled = false,
+                                    blockedPackages = prefs.screenTimeBlockedPackages,
+                                )
+                            }
+                            ParentalCommandAction.SYNC_POLICY -> {
+                                container.preferencesRepository.setScreenTimePolicy(
+                                    dailyLimitMinutes = cmd.dailyLimitMinutes,
+                                    downtimeEnabled = prefs.screenTimeDowntimeEnabled,
+                                    blockedPackages = prefs.screenTimeBlockedPackages,
+                                )
+                            }
+                            ParentalCommandAction.PING_ONLINE -> {
+                                val id = _identity.value
+                                if (id != null) {
+                                    container.onlineParentalRepository.publishDevicePresence(
+                                        OnlinePresenceSnapshot(
+                                            deviceId = id.peerId,
+                                            deviceName = prefs.deviceName,
+                                            platform = container.lanNetworkMonitor.detectLocalPlatform(),
+                                            localIp = networkReadiness.value.localIpAddress,
+                                            hostPort = hostPort.value ?: 0,
+                                            fingerprint = id.fingerprint,
+                                            batteryPercent = _localBatteryPercent.value,
+                                            activeAppName = localActiveApp.value?.appName,
+                                            downtimeEnabled = prefs.screenTimeDowntimeEnabled,
+                                            dailyLimitMinutes = prefs.screenTimeDailyLimitMinutes,
+                                            screenLocked = false,
+                                            accountTier = OnlineAccountTier.ADVANCED,
+                                            mobileNumber = user.mobileNumber.orEmpty(),
+                                        ),
+                                        online = true,
+                                    )
+                                }
+                            }
+                        }
+                        if (executed) {
+                            container.onlineParentalRepository.acknowledgeCommand(uid, cmd.id, completed = true)
+                        }
+                    }
+                }
         }
     }
 
@@ -609,12 +828,210 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun logout() {
+    fun setAuthBusy(busy: Boolean) {
+        _authBusy.value = busy
+    }
+
+    fun onGoogleSignInError(message: String) {
+        _authBusy.value = false
+        _authError.value = message
+    }
+
+    fun clearOnlineStatusNotice() {
+        _onlineStatusNotice.value = null
+    }
+
+    fun onFirebaseAutoSignInRestored(user: FirebaseUser) {
+        viewModelScope.launch {
+            val cleanEmail = FirebaseClientProvider.normalizeEmail(user.email) ?: return@launch
+            val result = container.onlineParentalRepository.restoreOrCreateProfileIfMissing()
+            result.onSuccess { profile ->
+                val isAdv = profile.tierEnum() == OnlineAccountTier.ADVANCED &&
+                    FirebaseClientProvider.isValidMobileNumber(profile.mobileNumber)
+                container.authRepository.setGoogleSessionUser(
+                    firebaseUid = user.uid,
+                    email = profile.email.ifBlank { cleanEmail },
+                    displayName = profile.displayName.ifBlank { cleanEmail },
+                    mobileNumber = profile.mobileNumber.takeIf { it.isNotBlank() },
+                    role = if (isAdv) AccountRole.ADVANCED else AccountRole.NORMAL,
+                )
+            }
+        }
+    }
+
+    fun onFirebaseGoogleSignedIn(
+        user: FirebaseUser,
+        mobileNumberInput: String,
+        requestedTier: OnlineAccountTier,
+    ) {
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authError.value = null
+            _authNotice.value = null
+            val cleanEmail = FirebaseClientProvider.normalizeEmail(user.email)
+            if (cleanEmail == null) {
+                _authError.value = "Google account did not provide a verified email address."
+                _authBusy.value = false
+                return@launch
+            }
+            val normalizedPhone = FirebaseClientProvider.normalizeMobileNumber(mobileNumberInput)
+            if (requestedTier == OnlineAccountTier.ADVANCED &&
+                !FirebaseClientProvider.isValidMobileNumber(normalizedPhone)
+            ) {
+                _authError.value = "Enter a valid mobile number (7–16 digits) to unlock Advanced Account."
+                _authBusy.value = false
+                return@launch
+            }
+
+            val result = container.onlineParentalRepository.upsertUserProfile(
+                requestedTier = requestedTier,
+                mobileNumberInput = normalizedPhone,
+                displayNameOverride = user.displayName,
+            )
+            result.onSuccess { profile ->
+                val isAdv = profile.tierEnum() == OnlineAccountTier.ADVANCED &&
+                    FirebaseClientProvider.isValidMobileNumber(profile.mobileNumber)
+                val role = if (isAdv) AccountRole.ADVANCED else AccountRole.NORMAL
+                container.authRepository.setGoogleSessionUser(
+                    firebaseUid = user.uid,
+                    email = profile.email.ifBlank { cleanEmail },
+                    displayName = profile.displayName.ifBlank { cleanEmail },
+                    mobileNumber = profile.mobileNumber.takeIf { it.isNotBlank() },
+                    role = role,
+                )
+                _authNotice.value = if (isAdv) {
+                    "Signed in with Google ($cleanEmail) & mobile ${profile.mobileNumber}. Full Remote & Online Parental Control unlocked."
+                } else {
+                    "Signed in with Google ($cleanEmail) as Normal Account. Add a mobile number anytime for Advanced access."
+                }
+            }.onFailure { err ->
+                _authError.value = err.localizedMessage ?: "Failed to sync Google account with Cloud Firestore."
+            }
+            _authBusy.value = false
+        }
+    }
+
+    fun linkMobileNumberForAdvanced(mobileNumberInput: String) {
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authError.value = null
+            _authNotice.value = null
+            val result = container.onlineParentalRepository.linkMobileToUpgradeAdvanced(mobileNumberInput)
+            result.onSuccess { profile ->
+                container.authRepository.setGoogleSessionUser(
+                    firebaseUid = profile.userId,
+                    email = profile.email,
+                    displayName = profile.displayName.ifBlank { profile.email },
+                    mobileNumber = profile.mobileNumber,
+                    role = AccountRole.ADVANCED,
+                )
+                _authNotice.value = "Mobile ${profile.mobileNumber} linked! Advanced Online & LAN Control unlocked."
+            }.onFailure { err ->
+                _authError.value = err.localizedMessage ?: "Unable to link mobile number."
+            }
+            _authBusy.value = false
+        }
+    }
+
+    fun sendOnlineParentalCommand(
+        targetDevice: OnlineDeviceNode,
+        action: ParentalCommandAction,
+        dailyLimitMinutes: Int? = null,
+    ) {
+        val user = currentUser.value ?: return
+        if (user.role != AccountRole.ADVANCED || !user.isGoogleLinked) {
+            _onlineStatusNotice.value = "Sign in with Google email + mobile number (Advanced) to send Online Parental Control commands."
+            return
+        }
+        val userEmail = FirebaseClientProvider.normalizeEmail(user.email)
+        val targetEmail = FirebaseClientProvider.normalizeEmail(targetDevice.email)
+        val userPhone = FirebaseClientProvider.normalizeMobileNumber(user.mobileNumber)
+        val targetPhone = FirebaseClientProvider.normalizeMobileNumber(targetDevice.mobileNumber)
+        if (userEmail == null || userEmail != targetEmail ||
+            !FirebaseClientProvider.isValidMobileNumber(userPhone) || userPhone != targetPhone
+        ) {
+            _onlineStatusNotice.value = "Account mismatch: Online commands require the exact same Google email and mobile number."
+            return
+        }
+        val senderId = _identity.value?.peerId ?: "controller"
+        viewModelScope.launch {
+            _onlineCommandBusy.value = true
+            val res = container.onlineParentalRepository.sendParentalCommand(
+                mobileNumber = userPhone,
+                senderDeviceId = senderId,
+                targetDeviceId = targetDevice.deviceId,
+                action = action,
+                payloadNote = "From ${preferences.value.deviceName}",
+                dailyLimitMinutes = dailyLimitMinutes,
+            )
+            _onlineStatusNotice.value = res.fold(
+                onSuccess = { "Sent ${action.label} to ${targetDevice.deviceName} via Cloud Firestore." },
+                onFailure = { err -> err.localizedMessage ?: "Failed to send command to ${targetDevice.deviceName}." },
+            )
+            _onlineCommandBusy.value = false
+        }
+    }
+
+    fun connectOnlineDeviceOnLan(node: OnlineDeviceNode) {
+        val user = currentUser.value ?: return
+        if (user.role != AccountRole.ADVANCED) return
+        val userEmail = FirebaseClientProvider.normalizeEmail(user.email)
+        val nodeEmail = FirebaseClientProvider.normalizeEmail(node.email)
+        val userPhone = FirebaseClientProvider.normalizeMobileNumber(user.mobileNumber)
+        val nodePhone = FirebaseClientProvider.normalizeMobileNumber(node.mobileNumber)
+        if (userEmail != null && nodeEmail != null && userEmail != nodeEmail) {
+            _onlineStatusNotice.value = "Account mismatch: Google email does not match ${node.deviceName}."
+            return
+        }
+        if (FirebaseClientProvider.isValidMobileNumber(nodePhone) && userPhone != nodePhone) {
+            _onlineStatusNotice.value = "Mobile number mismatch for ${node.deviceName}."
+            return
+        }
+        if (node.localIp.isBlank() || node.hostPort !in 1..65535) {
+            _onlineStatusNotice.value = "${node.deviceName} does not have an active LAN endpoint right now."
+            return
+        }
+        val id = _identity.value ?: return
+        val prefs = preferences.value
+        val plat = container.lanNetworkMonitor.detectLocalPlatform()
+        container.markPeerConnectedManually(node.deviceId)
+        container.client.connect(
+            identity = id,
+            localDeviceName = prefs.deviceName,
+            localPlatform = plat,
+            qualityPreset = prefs.streamQualityPreset,
+            target = WiFiLinkClient.TargetSpec(
+                peerId = node.deviceId,
+                peerName = node.deviceName,
+                platform = node.platformEnum(),
+                host = node.localIp,
+                port = node.hostPort,
+                expectedFingerprint = node.fingerprint.takeIf { it.isNotBlank() },
+                pinCode = null,
+                trustDuration = prefs.defaultTrustDuration,
+            ),
+            localAccountName = user.username,
+            localAccountEmail = user.email,
+            localAccountMobile = user.mobileNumber,
+        )
+    }
+
+    fun logout(credentialManager: CredentialManager? = null) {
+        val wasGoogle = currentUser.value?.isGoogleLinked == true
+        val deviceId = _identity.value?.peerId
         _remoteWorkspaceActive.value = false
         container.clearManualDisconnects()
         stopControllerSessionsOnly("Signed out of account")
         viewModelScope.launch {
             container.authRepository.logout()
+            if (wasGoogle) {
+                if (!deviceId.isNullOrBlank()) {
+                    withTimeoutOrNull(1_200L) {
+                        container.onlineParentalRepository.markDeviceOffline(deviceId)
+                    }
+                }
+                GoogleAuthHelper.signOutGoogleAndFirebase(appContext, credentialManager)
+            }
             _authError.value = null
             _authNotice.value = "Signed out securely."
         }
@@ -687,6 +1104,8 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                 trustDuration = trustDuration,
             ),
             localAccountName = currentUser.value?.username,
+            localAccountEmail = currentUser.value?.email,
+            localAccountMobile = currentUser.value?.mobileNumber,
         )
         return true
     }
@@ -718,6 +1137,8 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
                         trustDuration = trustDuration,
                     ),
                     localAccountName = currentUser.value?.username,
+                    localAccountEmail = currentUser.value?.email,
+                    localAccountMobile = currentUser.value?.mobileNumber,
                 )
             }
             ManualTargetParseResult.Invalid -> Unit
@@ -737,6 +1158,8 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
             pinCode = pinCode,
             trustDuration = trustDuration,
             localAccountName = currentUser.value?.username,
+            localAccountEmail = currentUser.value?.email,
+            localAccountMobile = currentUser.value?.mobileNumber,
         )
     }
 
@@ -752,6 +1175,8 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
             localPlatform = plat,
             qualityPreset = prefs.streamQualityPreset,
             localAccountName = currentUser.value?.username,
+            localAccountEmail = currentUser.value?.email,
+            localAccountMobile = currentUser.value?.mobileNumber,
         )
     }
 
@@ -1080,6 +1505,140 @@ class WiFiLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun clearFileTransferState() {
         container.client.clearFileTransferState()
+    }
+
+    fun cancelFileTransfer(transferId: String? = null) {
+        container.client.cancelFileTransfer(transferId)
+    }
+
+    fun createManagedFolder(isRemoteTab: Boolean, parentRelativePath: String, folderName: String) {
+        if (!isAdvancedAuthorized() || folderName.isBlank()) return
+        val req = ControlMessage.FileActionRequest(
+            action = RemoteFileAction.CREATE_FOLDER,
+            relativePath = parentRelativePath,
+            argument = folderName.trim(),
+        )
+        if (isRemoteTab) {
+            if (connectionState.value is ConnectionState.Connected) {
+                container.client.sendCommand(req)
+            }
+        } else {
+            val treeUri = preferences.value.localStorageTreeUri
+            viewModelScope.launch(Dispatchers.IO) {
+                _localFileList.value = DeviceManagementHelper.performFileAction(appContext, req, treeUri).first
+            }
+        }
+    }
+
+    fun searchRemoteFiles(query: String, relativePath: String = remoteFileList.value?.relativePath.orEmpty()) {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            if (query.isBlank()) {
+                refreshRemoteFiles(relativePath)
+            } else {
+                container.client.sendCommand(ControlMessage.FileSearchRequest(query = query.trim(), relativePath = relativePath))
+            }
+        }
+    }
+
+    fun refreshRemoteSystemInfo() {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(ControlMessage.SystemInfoRequest)
+        }
+    }
+
+    fun refreshRemoteWindows() {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(ControlMessage.WindowListRequest)
+        }
+    }
+
+    fun performWindowAction(action: WindowControlAction, windowId: String) {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(ControlMessage.WindowActionRequest(action = action, windowId = windowId))
+        }
+    }
+
+    fun refreshRemoteProcesses() {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(ControlMessage.ProcessListRequest)
+        }
+    }
+
+    fun selectRemoteMonitor(monitorIndex: Int) {
+        _selectedMonitorIndex.value = monitorIndex.coerceAtLeast(0)
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(
+                ControlMessage.StreamControl(
+                    requestKeyframe = true,
+                    monitorIndex = monitorIndex.coerceAtLeast(0),
+                ),
+            )
+        }
+    }
+
+    fun setTargetFps(fps: Int) {
+        if (!isAdvancedAuthorized()) return
+        val clamped = fps.coerceIn(10, 60)
+        viewModelScope.launch {
+            container.preferencesRepository.setTargetFps(clamped)
+            if (connectionState.value is ConnectionState.Connected) {
+                container.client.sendCommand(
+                    ControlMessage.StreamControl(
+                        requestKeyframe = true,
+                        targetFps = clamped,
+                        requestHighFpsCapture = clamped >= 45,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setCursorSensitivity(sensitivity: Float) {
+        if (!isAdvancedAuthorized()) return
+        viewModelScope.launch {
+            container.preferencesRepository.setCursorSensitivity(sensitivity)
+        }
+    }
+
+    fun setRelayConfig(enabled: Boolean, url: String, roomToken: String) {
+        if (!isAdvancedAuthorized()) return
+        viewModelScope.launch {
+            container.preferencesRepository.setRelayConfig(enabled, url, roomToken)
+        }
+    }
+
+    fun updateRemotePermissionPolicy(
+        allowScreenShare: Boolean? = null,
+        allowRemoteInput: Boolean? = null,
+        allowFileAccess: Boolean? = null,
+        allowAppControl: Boolean? = null,
+    ) {
+        if (!isAdvancedAuthorized()) return
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(
+                ControlMessage.PermissionPolicyUpdate(
+                    allowScreenShare = allowScreenShare,
+                    allowRemoteInput = allowRemoteInput,
+                    allowFileAccess = allowFileAccess,
+                    allowAppControl = allowAppControl,
+                ),
+            )
+        }
+    }
+
+    fun disconnectAllDevices() {
+        if (connectionState.value is ConnectionState.Connected) {
+            container.client.sendCommand(ControlMessage.DisconnectAllNotice())
+        }
+        container.server.connectedClients.value.forEach { session ->
+            container.server.disconnectClient(session.controllerPeerId, "Disconnected all devices", revoked = false)
+        }
+        container.client.disconnect("Disconnected all devices")
     }
 
     fun refreshManagedApps() {

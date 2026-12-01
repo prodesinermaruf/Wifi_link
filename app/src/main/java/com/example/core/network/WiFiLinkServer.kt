@@ -2,6 +2,7 @@ package com.example.core.network
 
 import com.example.core.data.ConnectionHistoryRecorder
 import com.example.core.data.TrustedPeerStore
+import com.example.core.firebase.FirebaseClientProvider
 import com.example.core.model.AudioFramePacket
 import com.example.core.model.ControlMessage
 import com.example.core.model.DevicePlatform
@@ -46,6 +47,7 @@ data class HostSessionInfo(
     val remoteAddress: String,
     val connectedAtMs: Long,
     val controllerAccountName: String? = null,
+    val controllerAccountEmail: String? = null,
 )
 
 class WiFiLinkServer(
@@ -115,6 +117,8 @@ class WiFiLinkServer(
     private var onStreamControlRequested: ((ControlMessage.StreamControl) -> Unit)? = null
     private var onAudioControlRequested: ((ControlMessage.AudioStreamControl) -> Unit)? = null
     private var onClientSessionChanged: ((Boolean) -> Unit)? = null
+    private var accountEmailProvider: () -> String? = { null }
+    private var accountMobileProvider: () -> String? = { null }
 
     fun currentPin(): String = currentPin
 
@@ -143,6 +147,8 @@ class WiFiLinkServer(
         onStreamControl: (ControlMessage.StreamControl) -> Unit,
         onAudioControl: (ControlMessage.AudioStreamControl) -> Unit = {},
         onClientSessionChanged: (Boolean) -> Unit = {},
+        accountEmailProvider: () -> String? = { null },
+        accountMobileProvider: () -> String? = { null },
     ) {
         screenSharingActiveProvider = isScreenSharingActive
         remoteInputReadyProvider = isRemoteInputReady
@@ -159,6 +165,8 @@ class WiFiLinkServer(
         onStreamControlRequested = onStreamControl
         onAudioControlRequested = onAudioControl
         this.onClientSessionChanged = onClientSessionChanged
+        this.accountEmailProvider = accountEmailProvider
+        this.accountMobileProvider = accountMobileProvider
     }
 
     fun start(identity: DeviceCryptoIdentity, localDeviceName: String, localPlatform: DevicePlatform, preferredPort: Int = 49152): Int? {
@@ -399,6 +407,11 @@ class WiFiLinkServer(
             val helloPacket = WireCodec.readPacket(input) as? WirePacket.Control ?: return
             val clientHello = helloPacket.message as? ControlMessage.Hello ?: return
 
+            val hostEmail = FirebaseClientProvider.normalizeEmail(accountEmailProvider())
+            val hostMobile = FirebaseClientProvider.normalizeMobileNumber(accountMobileProvider()).takeIf { it.isNotEmpty() }
+            val clientEmail = FirebaseClientProvider.normalizeEmail(clientHello.accountEmail)
+            val clientMobile = FirebaseClientProvider.normalizeMobileNumber(clientHello.accountMobile).takeIf { it.isNotEmpty() }
+
             val hostNonce = cryptoManager.generateNonceBase64()
             WireCodec.writeControl(
                 output,
@@ -408,6 +421,8 @@ class WiFiLinkServer(
                     platform = localPlatform,
                     fingerprint = identity.fingerprint,
                     nonce = hostNonce,
+                    accountEmail = hostEmail,
+                    accountMobile = hostMobile,
                 ),
             )
 
@@ -418,6 +433,28 @@ class WiFiLinkServer(
                 WireCodec.writeControl(
                     output,
                     ControlMessage.AuthResult(accepted = false, reason = "Cryptographic signature verification failed"),
+                )
+                return
+            }
+
+            if (hostEmail != null && (clientEmail == null || clientEmail != hostEmail)) {
+                WireCodec.writeControl(
+                    output,
+                    ControlMessage.AuthResult(
+                        accepted = false,
+                        reason = "Account mismatch: both devices must sign in with the same Google email.",
+                    ),
+                )
+                return
+            }
+
+            if (hostMobile != null && (clientMobile == null || clientMobile != hostMobile)) {
+                WireCodec.writeControl(
+                    output,
+                    ControlMessage.AuthResult(
+                        accepted = false,
+                        reason = "Mobile number mismatch: use the same registered mobile number on both devices.",
+                    ),
                 )
                 return
             }
@@ -520,6 +557,7 @@ class WiFiLinkServer(
                 remoteAddress = socket.inetAddress?.hostAddress ?: "",
                 connectedAtMs = sessionStartedAtMs,
                 controllerAccountName = clientHello.accountName?.takeIf { it.isNotBlank() },
+                controllerAccountEmail = clientEmail,
             )
             val session = ClientSession(
                 info = sessionInfo,

@@ -132,6 +132,31 @@ class AuthRepository(
         userAccountDao.deleteByUsername(username)
     }
 
+    suspend fun setGoogleSessionUser(
+        firebaseUid: String,
+        email: String,
+        displayName: String?,
+        mobileNumber: String?,
+        role: AccountRole,
+    ): AuthenticatedUser {
+        val cleanEmail = email.trim().lowercase()
+        val cleanPhone = mobileNumber?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedName = displayName?.trim()?.takeIf { it.isNotBlank() } ?: cleanEmail
+        val user = AuthenticatedUser(
+            username = resolvedName,
+            role = role,
+            createdAtMs = System.currentTimeMillis(),
+            isLocalOnly = false,
+            firebaseUid = firebaseUid,
+            email = cleanEmail,
+            mobileNumber = cleanPhone,
+            isGoogleLinked = true,
+        )
+        preferencesRepository.setSealedSession(null)
+        _currentUser.value = user
+        return user
+    }
+
     suspend fun logout() {
         preferencesRepository.setSealedSession(null)
         _currentUser.value = null
