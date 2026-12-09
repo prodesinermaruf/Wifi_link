@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +45,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -46,14 +53,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.core.model.DevicePlatform
-import com.example.ui.theme.PrimaryBlueAction
 import com.example.ui.theme.RemoteCyanGlow
 import com.example.ui.theme.RemoteElectricBlue
 import com.example.ui.theme.RemoteGlassStroke
 import com.example.ui.theme.RemoteNavyCard
-import com.example.ui.theme.RemoteNavyCardElevated
-import com.example.ui.theme.RemoteNavyMid
 import com.example.ui.theme.RemoteOnlineGreen
+import com.example.ui.theme.RemotePurpleAccent
 import com.example.ui.theme.RemoteTextMuted
 import com.example.ui.theme.RemoteTextPrimary
 
@@ -87,9 +92,20 @@ fun WiFiLinkBrandWavesIcon(
 @Composable
 fun GlassNavyCard(
     modifier: Modifier = Modifier,
-    borderBrush: Brush = SolidColor(RemoteGlassStroke),
-    containerBrush: Brush = SolidColor(RemoteNavyCard),
-    cornerRadius: Dp = 14.dp,
+    borderBrush: Brush = Brush.linearGradient(
+        listOf(
+            RemoteCyanGlow.copy(alpha = 0.45f),
+            RemoteGlassStroke,
+            RemotePurpleAccent.copy(alpha = 0.35f),
+        ),
+    ),
+    containerBrush: Brush = Brush.linearGradient(
+        listOf(
+            RemoteNavyCard,
+            Color(0xD90A1830),
+        ),
+    ),
+    cornerRadius: Dp = 20.dp,
     content: @Composable () -> Unit,
 ) {
     Surface(
@@ -114,61 +130,107 @@ fun MainDeviceHeroIllustration(
     isOnline: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val pulse = rememberInfiniteTransition(label = "online_dot_pulse")
+    val glowAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "glow_alpha",
+    )
+
     Box(
-        modifier = modifier.size(width = 58.dp, height = 64.dp),
+        modifier = modifier.size(width = 62.dp, height = 82.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val isDesktop = platform == DevicePlatform.DESKTOP || platform == DevicePlatform.ANDROID_DEX
-            val padX = if (isDesktop) 4.dp.toPx() else 12.dp.toPx()
-            val padY = if (isDesktop) 10.dp.toPx() else 6.dp.toPx()
+            val padX = if (platform == DevicePlatform.DESKTOP || platform == DevicePlatform.ANDROID_DEX) 4.dp.toPx() else 10.dp.toPx()
+            val padY = if (platform == DevicePlatform.DESKTOP || platform == DevicePlatform.ANDROID_DEX) 16.dp.toPx() else 6.dp.toPx()
             val bodyW = w - padX * 2f
-            val bodyH = h - padY * 2f - (if (isDesktop) 6.dp.toPx() else 0f)
+            val bodyH = h - padY * 2f
 
+            // Ambient outer neon aura
             drawRoundRect(
-                color = RemoteNavyCardElevated,
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        RemoteCyanGlow.copy(alpha = 0.25f),
+                        RemotePurpleAccent.copy(alpha = 0.14f),
+                        Color.Transparent,
+                    ),
+                ),
+                topLeft = Offset(0f, 0f),
+                size = size,
+                cornerRadius = CornerRadius(18.dp.toPx()),
+            )
+
+            // Device screen wallpaper gradient
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF0A1D47), RemoteElectricBlue, RemotePurpleAccent),
+                    start = Offset(padX, padY),
+                    end = Offset(padX + bodyW, padY + bodyH),
+                ),
                 topLeft = Offset(padX, padY),
                 size = Size(bodyW, bodyH),
-                cornerRadius = CornerRadius(8.dp.toPx()),
+                cornerRadius = CornerRadius(12.dp.toPx()),
             )
+
+            // Flowing wave ribbon inside the device screen
+            val wave = Path().apply {
+                moveTo(padX, padY + bodyH * 0.65f)
+                cubicTo(
+                    padX + bodyW * 0.35f,
+                    padY + bodyH * 0.30f,
+                    padX + bodyW * 0.65f,
+                    padY + bodyH * 0.85f,
+                    padX + bodyW,
+                    padY + bodyH * 0.42f,
+                )
+                lineTo(padX + bodyW, padY + bodyH)
+                lineTo(padX, padY + bodyH)
+                close()
+            }
+            drawPath(
+                path = wave,
+                brush = Brush.verticalGradient(
+                    listOf(RemoteCyanGlow.copy(alpha = 0.55f), Color(0xAA1E1B4B)),
+                ),
+            )
+
+            // Glowing cyan/blue device frame outline
             drawRoundRect(
-                color = if (isOnline) RemoteCyanGlow else RemoteGlassStroke,
+                brush = Brush.linearGradient(listOf(RemoteCyanGlow, RemoteElectricBlue)),
                 topLeft = Offset(padX, padY),
                 size = Size(bodyW, bodyH),
-                cornerRadius = CornerRadius(8.dp.toPx()),
-                style = Stroke(width = 1.6.dp.toPx()),
+                cornerRadius = CornerRadius(12.dp.toPx()),
+                style = Stroke(width = 2.dp.toPx()),
             )
-            if (isDesktop) {
-                // Clean monitor stand
-                drawLine(
-                    color = RemoteGlassStroke,
-                    start = Offset(w * 0.5f, padY + bodyH),
-                    end = Offset(w * 0.5f, padY + bodyH + 5.dp.toPx()),
-                    strokeWidth = 2.dp.toPx(),
-                )
-                drawLine(
-                    color = RemoteGlassStroke,
-                    start = Offset(w * 0.30f, padY + bodyH + 5.dp.toPx()),
-                    end = Offset(w * 0.70f, padY + bodyH + 5.dp.toPx()),
-                    strokeWidth = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            } else {
-                drawRoundRect(
-                    color = RemoteGlassStroke,
-                    topLeft = Offset(padX + bodyW * 0.34f, padY + 4.dp.toPx()),
-                    size = Size(bodyW * 0.32f, 2.5.dp.toPx()),
-                    cornerRadius = CornerRadius(1.5.dp.toPx()),
+
+            // Top speaker notch
+            drawRoundRect(
+                color = Color(0xCC040A18),
+                topLeft = Offset(padX + bodyW * 0.34f, padY + 5.dp.toPx()),
+                size = Size(bodyW * 0.32f, 3.5.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+            )
+
+            // Status indicator dot on top-right corner
+            val dotCenter = Offset(padX + bodyW - 2.dp.toPx(), padY + 4.dp.toPx())
+            val dotColor = if (isOnline) RemoteOnlineGreen else Color(0xFF64748B)
+            if (isOnline) {
+                drawCircle(
+                    color = dotColor.copy(alpha = glowAlpha * 0.45f),
+                    radius = 9.dp.toPx(),
+                    center = dotCenter,
                 )
             }
-
-            val dotCenter = Offset(padX + bodyW - 3.dp.toPx(), padY + 4.dp.toPx())
-            val dotColor = if (isOnline) RemoteOnlineGreen else Color(0xFF6B7280)
             drawCircle(
                 color = dotColor,
-                radius = 4.5.dp.toPx(),
+                radius = 5.dp.toPx(),
                 center = dotCenter,
             )
         }
@@ -177,52 +239,72 @@ fun MainDeviceHeroIllustration(
 
 @Composable
 fun MultiDevicePromoIllustration(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(width = 76.dp, height = 56.dp)) {
+    Canvas(modifier = modifier.size(width = 86.dp, height = 64.dp)) {
         val w = size.width
         val h = size.height
 
-        // Desktop display
+        // Laptop silhouette
         val lapLeft = w * 0.16f
         val lapTop = h * 0.08f
         val lapW = w * 0.78f
-        val lapH = h * 0.64f
+        val lapH = h * 0.66f
         drawRoundRect(
-            color = RemoteNavyCardElevated,
+            brush = Brush.linearGradient(listOf(Color(0xFF0E295E), RemotePurpleAccent.copy(alpha = 0.75f))),
             topLeft = Offset(lapLeft, lapTop),
             size = Size(lapW, lapH),
-            cornerRadius = CornerRadius(6.dp.toPx()),
+            cornerRadius = CornerRadius(8.dp.toPx()),
+        )
+        drawRoundRect(
+            color = RemoteCyanGlow.copy(alpha = 0.85f),
+            topLeft = Offset(lapLeft, lapTop),
+            size = Size(lapW, lapH),
+            cornerRadius = CornerRadius(8.dp.toPx()),
+            style = Stroke(width = 1.6.dp.toPx()),
+        )
+        // Laptop base
+        drawRoundRect(
+            color = RemoteElectricBlue.copy(alpha = 0.65f),
+            topLeft = Offset(lapLeft - 6.dp.toPx(), lapTop + lapH + 1.dp.toPx()),
+            size = Size(lapW + 12.dp.toPx(), 4.dp.toPx()),
+            cornerRadius = CornerRadius(2.dp.toPx()),
+        )
+
+        // Foreground Tablet
+        val tabLeft = w * 0.10f
+        val tabTop = h * 0.24f
+        val tabW = w * 0.42f
+        val tabH = h * 0.64f
+        drawRoundRect(
+            brush = Brush.linearGradient(listOf(Color(0xFF0A1F4D), RemoteElectricBlue)),
+            topLeft = Offset(tabLeft, tabTop),
+            size = Size(tabW, tabH),
+            cornerRadius = CornerRadius(7.dp.toPx()),
         )
         drawRoundRect(
             color = RemoteCyanGlow,
-            topLeft = Offset(lapLeft, lapTop),
-            size = Size(lapW, lapH),
-            cornerRadius = CornerRadius(6.dp.toPx()),
-            style = Stroke(width = 1.5.dp.toPx()),
-        )
-        drawRoundRect(
-            color = RemoteGlassStroke,
-            topLeft = Offset(lapLeft - 4.dp.toPx(), lapTop + lapH + 2.dp.toPx()),
-            size = Size(lapW + 8.dp.toPx(), 3.dp.toPx()),
-            cornerRadius = CornerRadius(1.5.dp.toPx()),
+            topLeft = Offset(tabLeft, tabTop),
+            size = Size(tabW, tabH),
+            cornerRadius = CornerRadius(7.dp.toPx()),
+            style = Stroke(width = 1.8.dp.toPx()),
         )
 
-        // Phone silhouette
-        val phLeft = w * 0.04f
-        val phTop = h * 0.32f
-        val phW = w * 0.28f
-        val phH = h * 0.58f
+        // Foreground Phone
+        val phLeft = w * 0.02f
+        val phTop = h * 0.36f
+        val phW = w * 0.24f
+        val phH = h * 0.56f
         drawRoundRect(
-            color = RemoteNavyMid,
+            brush = Brush.linearGradient(listOf(RemoteCyanGlow.copy(alpha = 0.45f), RemotePurpleAccent)),
             topLeft = Offset(phLeft, phTop),
             size = Size(phW, phH),
-            cornerRadius = CornerRadius(5.dp.toPx()),
+            cornerRadius = CornerRadius(6.dp.toPx()),
         )
         drawRoundRect(
-            color = RemoteTextPrimary.copy(alpha = 0.85f),
+            color = Color.White.copy(alpha = 0.9f),
             topLeft = Offset(phLeft, phTop),
             size = Size(phW, phH),
-            cornerRadius = CornerRadius(5.dp.toPx()),
-            style = Stroke(width = 1.4.dp.toPx()),
+            cornerRadius = CornerRadius(6.dp.toPx()),
+            style = Stroke(width = 1.5.dp.toPx()),
         )
     }
 }
@@ -236,7 +318,7 @@ fun DevicePairingSheetDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = RemoteNavyCard,
+        containerColor = Color(0xFF0C1830),
         titleContentColor = RemoteTextPrimary,
         textContentColor = RemoteTextMuted,
         title = {
@@ -248,13 +330,13 @@ fun DevicePairingSheetDialog(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(PrimaryBlueAction.copy(alpha = 0.2f)),
+                        .background(RemoteCyanGlow.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     WiFiLinkBrandWavesIcon(size = 22.dp)
                 }
                 Text(
-                    text = "Connect Computer or Device",
+                    text = "Start Remote Access",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.testTag("start_remote_access_dialog_title"),
                 )
@@ -263,7 +345,7 @@ fun DevicePairingSheetDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "WiFiLink automatically discovers computers on your Wi-Fi network. Use QR code or IP + PIN pairing as an optional fallback.",
+                    text = "Devices on the same Wi-Fi or mobile hotspot connect automatically with infinite access. Use QR or IP only as an optional manual fallback.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RemoteTextMuted,
                 )
@@ -273,10 +355,10 @@ fun DevicePairingSheetDialog(
                         onScanQr()
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryBlueAction,
-                        contentColor = Color.White,
+                        containerColor = RemoteCyanGlow,
+                        contentColor = Color(0xFF031422),
                     ),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -292,7 +374,7 @@ fun DevicePairingSheetDialog(
                         onManualIpPin()
                     },
                     border = BorderStroke(1.dp, RemoteGlassStroke),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -308,7 +390,7 @@ fun DevicePairingSheetDialog(
                         onDismiss()
                     },
                     border = BorderStroke(1.dp, RemoteGlassStroke),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),

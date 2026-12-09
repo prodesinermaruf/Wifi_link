@@ -121,25 +121,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Monitor
-import androidx.compose.runtime.mutableIntStateOf
-import com.example.core.model.DisplayMonitorInfo
 import com.example.controller.MediaCodecVideoDecoder
 import com.example.core.model.ActiveAppInfo
 import com.example.core.model.AppControlSupport
 import com.example.core.model.AudioSourceMode
 import com.example.core.model.ConnectionState
 import com.example.core.model.ControlMessage
-import com.example.core.model.DevicePlatform
 import com.example.core.model.KeyEventAction
 import com.example.core.model.RemoteAudioState
 import com.example.core.model.SystemActionType
 import com.example.core.model.TouchControlMode
 import com.example.core.model.TouchPointerAction
 import com.example.core.model.VideoFramePacket
-import com.example.core.model.isJpegVideoFrame
 import com.example.core.network.WiFiLinkClient
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -161,12 +154,6 @@ fun RemoteViewerScreen(
     activeRemoteApp: ActiveAppInfo? = null,
     initialViewOnly: Boolean = false,
     remoteAudioState: RemoteAudioState = RemoteAudioState(),
-    monitors: List<DisplayMonitorInfo> = emptyList(),
-    selectedMonitorIndex: Int = 0,
-    cursorSensitivity: Float = 1.0f,
-    targetFps: Int = 30,
-    onSelectMonitor: (Int) -> Unit = {},
-    onSetTargetFps: (Int) -> Unit = {},
     onToggleRealtimeAudio: () -> Unit = {},
     onToggleAudioRecord: () -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
@@ -189,22 +176,7 @@ fun RemoteViewerScreen(
     var showPowerChoices by remember { mutableStateOf(false) }
     var showSessionDetails by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
-    var fullscreenMode by remember { mutableStateOf(false) }
-    var ctrlSticky by remember { mutableStateOf(false) }
-    var altSticky by remember { mutableStateOf(false) }
-    var shiftSticky by remember { mutableStateOf(false) }
-    var superSticky by remember { mutableStateOf(false) }
-    var currentFpsSetting by remember(targetFps) { mutableIntStateOf(targetFps) }
     var textDraft by remember { mutableStateOf("") }
-
-    fun activeMetaMask(): Int {
-        var meta = 0
-        if (ctrlSticky) meta = meta or AndroidKeyEvent.META_CTRL_ON
-        if (altSticky) meta = meta or AndroidKeyEvent.META_ALT_ON
-        if (shiftSticky) meta = meta or AndroidKeyEvent.META_SHIFT_ON
-        if (superSticky) meta = meta or AndroidKeyEvent.META_META_ON
-        return meta
-    }
 
     // Auto-transparency state: bright on touch/interaction, translucent ghost when idle
     var lastHudInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -301,7 +273,7 @@ fun RemoteViewerScreen(
     DisposableEffect(client) {
         client.setVideoListener(
             onFrame = { frame ->
-                if (isJpegVideoFrame(frame.flags, frame.data)) {
+                if ((frame.flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0) {
                     jpegFrameChannel.trySend(frame)
                 } else {
                     isMirrorMode = false
@@ -346,7 +318,6 @@ fun RemoteViewerScreen(
         else 9f / 16f
     }
 
-    val isDesktopPeer = (connectionState as? ConnectionState.Connected)?.metrics?.peerPlatform == DevicePlatform.DESKTOP
     var surfaceSize by remember { mutableStateOf(IntSize(1, 1)) }
 
     BoxWithConstraints(
@@ -355,31 +326,7 @@ fun RemoteViewerScreen(
             .background(Color(0xFF05080D))
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
-                if (native.keyCode == AndroidKeyEvent.KEYCODE_BACK) {
-                    return@onPreviewKeyEvent false
-                }
-                if (isDesktopPeer) {
-                    // Wifi_linkPC triggers a full OS key press on every input_key and maps unknown keys to SPACE.
-                    // Only forward special navigation/control keys once on KeyDown, and forward printable chars as InputText.
-                    if (keyEvent.type != KeyEventType.KeyDown) {
-                        return@onPreviewKeyEvent true
-                    }
-                    if (native.keyCode in DESKTOP_SPECIAL_KEYCODES) {
-                        onSendInput(
-                            ControlMessage.InputKey(
-                                keyCode = native.keyCode,
-                                metaState = native.metaState,
-                                action = KeyEventAction.CLICK,
-                            ),
-                        )
-                    } else if (native.unicodeChar != 0) {
-                        val ch = native.unicodeChar.toChar().toString()
-                        if (ch.isNotEmpty()) {
-                            onSendInput(ControlMessage.InputText(ch))
-                        }
-                    }
-                    true
-                } else {
+                if (native.keyCode != AndroidKeyEvent.KEYCODE_BACK) {
                     val action = when (keyEvent.type) {
                         KeyEventType.KeyDown -> KeyEventAction.DOWN
                         KeyEventType.KeyUp -> KeyEventAction.UP
@@ -390,7 +337,7 @@ fun RemoteViewerScreen(
                             keyCode = native.keyCode,
                             metaState = native.metaState,
                             action = action,
-                        ),
+                        )
                     )
                     if (keyEvent.type == KeyEventType.KeyDown && native.unicodeChar != 0) {
                         val ch = native.unicodeChar.toChar().toString()
@@ -399,6 +346,8 @@ fun RemoteViewerScreen(
                         }
                     }
                     true
+                } else {
+                    false
                 }
             },
     ) {
@@ -415,13 +364,12 @@ fun RemoteViewerScreen(
             }
         }
 
-        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (or edge-to-edge fullscreen when enabled)
+        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (never overlaps controller status bar)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (fullscreenMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding(),
-                ),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
             contentAlignment = Alignment.Center,
         ) {
             val canvasModifier = if (containerAspect > remoteAspectRatio) {
@@ -475,8 +423,8 @@ fun RemoteViewerScreen(
                             }
                         }
                     }
-                    // Unified ultra-low-latency live touch + trackpad + desktop OS pointer processor
-                    .pointerInput(touchMode, surfaceSize, isViewOnly, isDesktopPeer) {
+                    // Unified ultra-low-latency live touch + trackpad processor
+                    .pointerInput(touchMode, surfaceSize, isViewOnly) {
                         if (isViewOnly) return@pointerInput
                         val w = surfaceSize.width.coerceAtLeast(1).toFloat()
                         val h = surfaceSize.height.coerceAtLeast(1).toFloat()
@@ -494,129 +442,62 @@ fun RemoteViewerScreen(
                             var lastSentY = down.position.y
                             var totalMovePx = 0f
                             var trackpadDragging = false
-                            var desktopDragStarted = false
                             var twoFingerLastCentroid: Offset? = null
                             var lastTwoFingerScrollMs = 0L
-                            var maxPointerCount = 1
-                            var twoFingerScrolled = false
 
                             if (touchMode == TouchControlMode.DIRECT_TOUCH) {
                                 liveTouchNormX = downNormX
                                 liveTouchNormY = downNormY
                                 liveTouchActive = true
-                                if (isDesktopPeer) {
-                                    cursorNormX = downNormX
-                                    cursorNormY = downNormY
-                                    onSendInput(ControlMessage.InputMove(downNormX, downNormY, buttonsMask = 0))
-                                } else {
-                                    onSendInput(
-                                        ControlMessage.InputTouch(
-                                            action = TouchPointerAction.DOWN,
-                                            xNorm = downNormX,
-                                            yNorm = downNormY,
-                                            pointerId = 0,
-                                            eventTimeMs = down.uptimeMillis,
-                                        ),
+                                onSendInput(
+                                    ControlMessage.InputTouch(
+                                        action = TouchPointerAction.DOWN,
+                                        xNorm = downNormX,
+                                        yNorm = downNormY,
+                                        pointerId = 0,
+                                        eventTimeMs = down.uptimeMillis,
                                     )
-                                }
+                                )
                             }
 
                             try {
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressedChanges = event.changes.filter { it.pressed }
-                                    if (pressedChanges.size > maxPointerCount) {
-                                        maxPointerCount = pressedChanges.size
-                                    }
                                     if (pressedChanges.isEmpty()) {
                                         val finalChange = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                                         val upNx = ((finalChange?.position?.x ?: lastSentX) / w).coerceIn(0f, 1f)
                                         val upNy = ((finalChange?.position?.y ?: lastSentY) / h).coerceIn(0f, 1f)
-                                        val elapsed = System.currentTimeMillis() - downTimeMs
                                         if (touchMode == TouchControlMode.DIRECT_TOUCH) {
                                             liveTouchActive = false
-                                            if (isDesktopPeer) {
-                                                cursorNormX = upNx
-                                                cursorNormY = upNy
-                                                when {
-                                                    desktopDragStarted -> {
-                                                        onSendInput(ControlMessage.InputMove(upNx, upNy, buttonsMask = 0))
-                                                    }
-                                                    maxPointerCount >= 2 && !twoFingerScrolled && elapsed < 400L -> {
-                                                        onSendInput(
-                                                            ControlMessage.InputTap(
-                                                                xNorm = downNormX,
-                                                                yNorm = downNormY,
-                                                                button = 2,
-                                                                longPress = true,
-                                                            ),
-                                                        )
-                                                    }
-                                                    totalMovePx < touchSlopPx -> {
-                                                        val isLong = elapsed >= 450L
-                                                        onSendInput(
-                                                            ControlMessage.InputTap(
-                                                                xNorm = upNx,
-                                                                yNorm = upNy,
-                                                                button = if (isLong) 2 else 1,
-                                                                longPress = isLong,
-                                                            ),
-                                                        )
-                                                    }
-                                                    else -> {
-                                                        onSendInput(ControlMessage.InputMove(upNx, upNy, buttonsMask = 0))
-                                                    }
-                                                }
-                                            } else {
+                                            onSendInput(
+                                                ControlMessage.InputTouch(
+                                                    action = TouchPointerAction.UP,
+                                                    xNorm = upNx,
+                                                    yNorm = upNy,
+                                                    pointerId = 0,
+                                                    eventTimeMs = finalChange?.uptimeMillis ?: System.currentTimeMillis(),
+                                                )
+                                            )
+                                        } else {
+                                            if (trackpadDragging) {
                                                 onSendInput(
                                                     ControlMessage.InputTouch(
                                                         action = TouchPointerAction.UP,
-                                                        xNorm = upNx,
-                                                        yNorm = upNy,
-                                                        pointerId = 0,
-                                                        eventTimeMs = finalChange?.uptimeMillis ?: System.currentTimeMillis(),
-                                                    ),
-                                                )
-                                            }
-                                        } else {
-                                            if (trackpadDragging) {
-                                                if (isDesktopPeer) {
-                                                    onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, buttonsMask = 0))
-                                                } else {
-                                                    onSendInput(
-                                                        ControlMessage.InputTouch(
-                                                            action = TouchPointerAction.UP,
-                                                            xNorm = cursorNormX,
-                                                            yNorm = cursorNormY,
-                                                            pointerId = 0,
-                                                        ),
-                                                    )
-                                                }
-                                            } else if (isDesktopPeer && maxPointerCount >= 2 && !twoFingerScrolled && elapsed < 400L) {
-                                                onSendInput(
-                                                    ControlMessage.InputTap(
                                                         xNorm = cursorNormX,
                                                         yNorm = cursorNormY,
-                                                        button = 2,
-                                                        longPress = true,
-                                                    ),
+                                                        pointerId = 0,
+                                                    )
                                                 )
                                             } else if (totalMovePx < touchSlopPx) {
-                                                val isLong = elapsed >= 450L
-                                                onSendInput(
-                                                    ControlMessage.InputTap(
-                                                        xNorm = cursorNormX,
-                                                        yNorm = cursorNormY,
-                                                        button = if (isLong && isDesktopPeer) 2 else 1,
-                                                        longPress = isLong,
-                                                    ),
-                                                )
+                                                val isLong = (System.currentTimeMillis() - downTimeMs) >= 450L
+                                                onSendInput(ControlMessage.InputTap(cursorNormX, cursorNormY, longPress = isLong))
                                             }
                                         }
                                         break
                                     }
 
-                                    // Two-finger gesture -> smooth scroll on target (or 2-finger tap for desktop right click)
+                                    // Two-finger gesture -> smooth scroll on target
                                     if (pressedChanges.size >= 2) {
                                         val c0 = pressedChanges[0].position
                                         val c1 = pressedChanges[1].position
@@ -627,14 +508,13 @@ fun RemoteViewerScreen(
                                             val dxNorm = (centroid.x - prev.x) / w
                                             val dyNorm = (centroid.y - prev.y) / h
                                             if (hypot(dxNorm.toDouble(), dyNorm.toDouble()) > 0.015) {
-                                                twoFingerScrolled = true
                                                 onSendInput(
                                                     ControlMessage.InputScroll(
                                                         xNorm = (centroid.x / w).coerceIn(0.1f, 0.9f),
                                                         yNorm = (centroid.y / h).coerceIn(0.1f, 0.9f),
                                                         deltaXNorm = dxNorm.coerceIn(-0.6f, 0.6f),
                                                         deltaYNorm = dyNorm.coerceIn(-0.6f, 0.6f),
-                                                    ),
+                                                    )
                                                 )
                                                 twoFingerLastCentroid = centroid
                                                 lastTwoFingerScrollMs = now
@@ -660,39 +540,23 @@ fun RemoteViewerScreen(
                                         liveTouchNormX = nx
                                         liveTouchNormY = ny
                                         val now = System.currentTimeMillis()
-                                        if (isDesktopPeer && !desktopDragStarted && totalMovePx >= touchSlopPx && (now - downTimeMs) >= 240L) {
-                                            desktopDragStarted = true
-                                            onSendInput(ControlMessage.InputMove(nx, ny, buttonsMask = 1))
-                                        }
                                         val movedSinceSent = hypot(
                                             (primary.position.x - lastSentX).toDouble(),
                                             (primary.position.y - lastSentY).toDouble(),
                                         )
-                                        if (movedSinceSent >= 2.0 && (now - lastMoveSentMs >= 14L || movedSinceSent >= 8.0)) {
+                                        if (movedSinceSent >= 2.0 && (now - lastMoveSentMs >= 16L || movedSinceSent >= 8.0)) {
                                             lastSentX = primary.position.x
                                             lastSentY = primary.position.y
                                             lastMoveSentMs = now
-                                            if (isDesktopPeer) {
-                                                cursorNormX = nx
-                                                cursorNormY = ny
-                                                onSendInput(
-                                                    ControlMessage.InputMove(
-                                                        xNorm = nx,
-                                                        yNorm = ny,
-                                                        buttonsMask = if (desktopDragStarted) 1 else 0,
-                                                    ),
+                                            onSendInput(
+                                                ControlMessage.InputTouch(
+                                                    action = TouchPointerAction.MOVE,
+                                                    xNorm = nx,
+                                                    yNorm = ny,
+                                                    pointerId = 0,
+                                                    eventTimeMs = primary.uptimeMillis,
                                                 )
-                                            } else {
-                                                onSendInput(
-                                                    ControlMessage.InputTouch(
-                                                        action = TouchPointerAction.MOVE,
-                                                        xNorm = nx,
-                                                        yNorm = ny,
-                                                        pointerId = 0,
-                                                        eventTimeMs = primary.uptimeMillis,
-                                                    ),
-                                                )
-                                            }
+                                            )
                                         }
                                         primary.consume()
                                     } else {
@@ -702,43 +566,32 @@ fun RemoteViewerScreen(
                                             (System.currentTimeMillis() - downTimeMs) >= 260L
                                         ) {
                                             trackpadDragging = true
-                                            if (isDesktopPeer) {
-                                                onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, buttonsMask = 1))
-                                            } else {
-                                                onSendInput(
-                                                    ControlMessage.InputTouch(
-                                                        action = TouchPointerAction.DOWN,
-                                                        xNorm = cursorNormX,
-                                                        yNorm = cursorNormY,
-                                                        pointerId = 0,
-                                                    ),
+                                            onSendInput(
+                                                ControlMessage.InputTouch(
+                                                    action = TouchPointerAction.DOWN,
+                                                    xNorm = cursorNormX,
+                                                    yNorm = cursorNormY,
+                                                    pointerId = 0,
                                                 )
-                                            }
+                                            )
                                         }
                                         if (stepDist > 0.5f) {
-                                            val sens = cursorSensitivity.coerceIn(0.4f, 3.0f)
-                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f * sens).coerceIn(0f, 1f)
-                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f * sens).coerceIn(0f, 1f)
+                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f).coerceIn(0f, 1f)
+                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f).coerceIn(0f, 1f)
                                             val now = System.currentTimeMillis()
-                                            if (now - lastMoveSentMs >= 14L) {
+                                            if (now - lastMoveSentMs >= 16L) {
                                                 lastMoveSentMs = now
-                                                if (trackpadDragging && !isDesktopPeer) {
+                                                if (trackpadDragging) {
                                                     onSendInput(
                                                         ControlMessage.InputTouch(
                                                             action = TouchPointerAction.MOVE,
                                                             xNorm = cursorNormX,
                                                             yNorm = cursorNormY,
                                                             pointerId = 0,
-                                                        ),
+                                                        )
                                                     )
                                                 } else {
-                                                    onSendInput(
-                                                        ControlMessage.InputMove(
-                                                            xNorm = cursorNormX,
-                                                            yNorm = cursorNormY,
-                                                            buttonsMask = if (trackpadDragging) 1 else 0,
-                                                        ),
-                                                    )
+                                                    onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, 0))
                                                 }
                                             }
                                         }
@@ -748,20 +601,14 @@ fun RemoteViewerScreen(
                             } catch (t: Throwable) {
                                 if (touchMode == TouchControlMode.DIRECT_TOUCH && liveTouchActive) {
                                     liveTouchActive = false
-                                    if (isDesktopPeer) {
-                                        if (desktopDragStarted) {
-                                            onSendInput(ControlMessage.InputMove(liveTouchNormX, liveTouchNormY, buttonsMask = 0))
-                                        }
-                                    } else {
-                                        onSendInput(
-                                            ControlMessage.InputTouch(
-                                                action = TouchPointerAction.CANCEL,
-                                                xNorm = liveTouchNormX,
-                                                yNorm = liveTouchNormY,
-                                                pointerId = 0,
-                                            ),
+                                    onSendInput(
+                                        ControlMessage.InputTouch(
+                                            action = TouchPointerAction.CANCEL,
+                                            xNorm = liveTouchNormX,
+                                            yNorm = liveTouchNormY,
+                                            pointerId = 0,
                                         )
-                                    }
+                                    )
                                 }
                                 throw t
                             }
@@ -1220,70 +1067,6 @@ fun RemoteViewerScreen(
                                     )
                                 }
                             }
-
-                            // Desktop Monitor Selector + Adaptive FPS Controls
-                            if (isDesktopPeer) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.testTag("viewer_desktop_stream_controls"),
-                                ) {
-                                    if (monitors.size > 1) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        ) {
-                                            monitors.forEach { mon ->
-                                                FilterChip(
-                                                    selected = mon.index == selectedMonitorIndex,
-                                                    onClick = {
-                                                        touchHud()
-                                                        onSelectMonitor(mon.index)
-                                                    },
-                                                    leadingIcon = {
-                                                        Icon(Icons.Filled.Monitor, null, modifier = Modifier.size(14.dp))
-                                                    },
-                                                    label = {
-                                                        Text(
-                                                            "${mon.name} (${mon.width}x${mon.height})",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                        )
-                                                    },
-                                                    modifier = Modifier.testTag("monitor_chip_${mon.index}"),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "FPS:",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF9CA3AF),
-                                        )
-                                        listOf(15, 30, 60).forEach { fpsOpt ->
-                                            FilterChip(
-                                                selected = currentFpsSetting == fpsOpt,
-                                                onClick = {
-                                                    touchHud()
-                                                    currentFpsSetting = fpsOpt
-                                                    onSetTargetFps(fpsOpt)
-                                                    onSendInput(
-                                                        ControlMessage.StreamControl(
-                                                            requestKeyframe = true,
-                                                            targetFps = fpsOpt,
-                                                            requestHighFpsCapture = fpsOpt >= 45,
-                                                        ),
-                                                    )
-                                                },
-                                                label = { Text("$fpsOpt", style = MaterialTheme.typography.labelSmall) },
-                                                modifier = Modifier.testTag("viewer_fps_chip_$fpsOpt"),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1392,108 +1175,6 @@ fun RemoteViewerScreen(
                                     onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_ESCAPE)) },
                                     label = { Text("Esc", style = MaterialTheme.typography.labelSmall) },
                                 )
-                                if (isDesktopPeer) {
-                                    AssistChip(
-                                        onClick = {
-                                            val meta = activeMetaMask()
-                                            onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_TAB, metaState = meta))
-                                        },
-                                        label = { Text("Tab", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_tab_chip"),
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            onSendInput(
-                                                ControlMessage.InputTap(
-                                                    xNorm = cursorNormX,
-                                                    yNorm = cursorNormY,
-                                                    button = 2,
-                                                    longPress = true,
-                                                ),
-                                            )
-                                        },
-                                        label = { Text("Right Click", style = MaterialTheme.typography.labelSmall) },
-                                        leadingIcon = { Icon(Icons.Filled.Mouse, null, Modifier.size(14.dp)) },
-                                        modifier = Modifier.testTag("desktop_right_click_chip"),
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            onSendInput(
-                                                ControlMessage.InputTap(
-                                                    xNorm = cursorNormX,
-                                                    yNorm = cursorNormY,
-                                                    button = 1,
-                                                    clickCount = 2,
-                                                ),
-                                            )
-                                        },
-                                        label = { Text("Double Click", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_double_click_chip"),
-                                    )
-                                    FilterChip(
-                                        selected = ctrlSticky,
-                                        onClick = { ctrlSticky = !ctrlSticky },
-                                        label = { Text("Ctrl", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_mod_ctrl"),
-                                    )
-                                    FilterChip(
-                                        selected = altSticky,
-                                        onClick = { altSticky = !altSticky },
-                                        label = { Text("Alt", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_mod_alt"),
-                                    )
-                                    FilterChip(
-                                        selected = shiftSticky,
-                                        onClick = { shiftSticky = !shiftSticky },
-                                        label = { Text("Shift", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_mod_shift"),
-                                    )
-                                    FilterChip(
-                                        selected = superSticky,
-                                        onClick = { superSticky = !superSticky },
-                                        label = { Text("Super", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_mod_super"),
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            onSendInput(
-                                                ControlMessage.InputKey(
-                                                    keyCode = AndroidKeyEvent.KEYCODE_C,
-                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
-                                                    action = KeyEventAction.CLICK,
-                                                ),
-                                            )
-                                        },
-                                        label = { Text("Ctrl+C", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_shortcut_copy"),
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            onSendInput(
-                                                ControlMessage.InputKey(
-                                                    keyCode = AndroidKeyEvent.KEYCODE_V,
-                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
-                                                    action = KeyEventAction.CLICK,
-                                                ),
-                                            )
-                                        },
-                                        label = { Text("Ctrl+V", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_shortcut_paste"),
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            onSendInput(
-                                                ControlMessage.InputKey(
-                                                    keyCode = AndroidKeyEvent.KEYCODE_TAB,
-                                                    metaState = AndroidKeyEvent.META_ALT_ON,
-                                                    action = KeyEventAction.CLICK,
-                                                ),
-                                            )
-                                        },
-                                        label = { Text("Alt+Tab", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.testTag("desktop_shortcut_alttab"),
-                                    )
-                                }
                             }
                         }
                     }
@@ -1776,18 +1457,6 @@ fun RemoteViewerScreen(
                                     },
                                 )
                                 AirDroidHudButton(
-                                    icon = if (fullscreenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                    contentDescription = if (fullscreenMode) "Exit Fullscreen" else "Fullscreen Display",
-                                    active = fullscreenMode,
-                                    size = 28.dp,
-                                    iconSize = 14.dp,
-                                    testTag = "viewer_fullscreen_button",
-                                    onClick = {
-                                        touchHud()
-                                        fullscreenMode = !fullscreenMode
-                                    },
-                                )
-                                AirDroidHudButton(
                                     icon = Icons.Filled.Refresh,
                                     contentDescription = "Reconnect stream",
                                     size = 28.dp,
@@ -1893,23 +1562,3 @@ private fun AirDroidHudButton(
         }
     }
 }
-
-private val DESKTOP_SPECIAL_KEYCODES = setOf(
-    AndroidKeyEvent.KEYCODE_DEL,
-    AndroidKeyEvent.KEYCODE_FORWARD_DEL,
-    AndroidKeyEvent.KEYCODE_ENTER,
-    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
-    AndroidKeyEvent.KEYCODE_TAB,
-    AndroidKeyEvent.KEYCODE_ESCAPE,
-    AndroidKeyEvent.KEYCODE_DPAD_UP,
-    AndroidKeyEvent.KEYCODE_DPAD_DOWN,
-    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
-    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
-    AndroidKeyEvent.KEYCODE_MOVE_HOME,
-    AndroidKeyEvent.KEYCODE_MOVE_END,
-    AndroidKeyEvent.KEYCODE_SPACE,
-    AndroidKeyEvent.KEYCODE_PAGE_UP,
-    AndroidKeyEvent.KEYCODE_PAGE_DOWN,
-    AndroidKeyEvent.KEYCODE_INSERT,
-)
-

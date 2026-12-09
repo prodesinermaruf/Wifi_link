@@ -68,8 +68,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.controller.QrCodeAnalyzer
 import com.example.core.model.DevicePlatform
 import com.example.core.model.IncomingPairingRequest
-import com.example.core.model.ManualTargetParseResult
-import com.example.core.model.ManualTargetParser
 import com.example.core.model.TrustDuration
 import com.example.core.model.TrustStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -325,17 +323,16 @@ fun ManualConnectDialog(
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("49152") }
     var pin by remember { mutableStateOf("") }
-    val parsedTarget = remember(host, portText) { ManualTargetParser.parse(host, portText) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Direct PC / LAN Connect") },
+        title = { Text("Direct LAN Address") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("Host IP, IP:Port, URL, or Pairing Link") },
+                    label = { Text("Host IP (e.g. 192.168.1.42)") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -345,7 +342,7 @@ fun ManualConnectDialog(
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { if (it.all(Char::isDigit)) portText = it },
-                        label = { Text("Port (49152 / 3000)") },
+                        label = { Text("Port") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
@@ -367,19 +364,14 @@ fun ManualConnectDialog(
             }
         },
         confirmButton = {
+            val parsedPort = portText.toIntOrNull()
             Button(
                 onClick = {
-                    when (parsedTarget) {
-                        is ManualTargetParseResult.QrUri -> {
-                            onConnect(parsedTarget.rawUri, ManualTargetParser.DEFAULT_TLS_PORT, pin.takeIf { it.length == 6 }, TrustDuration.UNTIL_REVOKED)
-                        }
-                        is ManualTargetParseResult.HostPort -> {
-                            onConnect(parsedTarget.host, parsedTarget.port, pin.takeIf { it.length == 6 }, TrustDuration.UNTIL_REVOKED)
-                        }
-                        ManualTargetParseResult.Invalid -> Unit
+                    if (parsedPort != null) {
+                        onConnect(host, parsedPort, pin.takeIf { it.length == 6 }, TrustDuration.UNTIL_REVOKED)
                     }
                 },
-                enabled = parsedTarget !is ManualTargetParseResult.Invalid,
+                enabled = host.isNotBlank() && parsedPort != null && parsedPort in 1..65535,
                 modifier = Modifier.testTag("manual_connect_submit"),
             ) {
                 Text("Connect")

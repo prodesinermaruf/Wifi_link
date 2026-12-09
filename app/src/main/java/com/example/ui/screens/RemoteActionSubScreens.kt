@@ -64,7 +64,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
@@ -312,9 +311,6 @@ fun FileManagerActionScreen(
     onUploadLocalEntries: (List<RemoteFileEntry>, String) -> Unit,
     onUploadPickedUri: (Uri, String) -> Unit,
     onDownloadRemoteEntries: (List<RemoteFileEntry>) -> Unit,
-    onCreateFolder: (isRemoteTab: Boolean, String, String) -> Unit = { _, _, _ -> },
-    onSearchRemote: (String, String) -> Unit = { _, _ -> },
-    onCancelTransfer: (String) -> Unit = {},
     onDismissPreview: () -> Unit,
     onDismissTransferState: () -> Unit,
     onBack: () -> Unit,
@@ -338,8 +334,6 @@ fun FileManagerActionScreen(
 
     var renameTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var newFolderNameDraft by remember { mutableStateOf("") }
     var propertiesTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
 
@@ -619,40 +613,6 @@ fun FileManagerActionScreen(
                 TextButton(onClick = { propertiesTarget = null }) {
                     Text("Close", color = RemoteCyanGlow)
                 }
-            },
-        )
-    }
-
-    // Create Folder Dialog
-    if (showCreateFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateFolderDialog = false },
-            containerColor = RemoteNavyCard,
-            title = { Text("Create Folder", color = RemoteTextPrimary, modifier = Modifier.testTag("create_folder_dialog")) },
-            text = {
-                OutlinedTextField(
-                    value = newFolderNameDraft,
-                    onValueChange = { newFolderNameDraft = it },
-                    label = { Text("Folder name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("create_folder_input"),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onCreateFolder(isRemoteTab, currentList.relativePath, newFolderNameDraft.trim())
-                        newFolderNameDraft = ""
-                        showCreateFolderDialog = false
-                    },
-                    enabled = newFolderNameDraft.isNotBlank(),
-                    modifier = Modifier.testTag("confirm_create_folder_button"),
-                ) {
-                    Text("Create")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
             },
         )
     }
@@ -1111,17 +1071,6 @@ fun FileManagerActionScreen(
                                             color = RemoteCyanGlow,
                                         )
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                    ) {
-                                        TextButton(
-                                            onClick = { onCancelTransfer(fileTransferState.transferId) },
-                                            modifier = Modifier.testTag("cancel_transfer_button"),
-                                        ) {
-                                            Text("Cancel Transfer", color = LocalStatusColors.current.danger)
-                                        }
-                                    }
                                 }
                                 Text(
                                     text = fileTransferState.errorMessage
@@ -1215,77 +1164,35 @@ fun FileManagerActionScreen(
                                 }
                             }
 
-                            // Quick Folder Bookmarks (Linux XDG dirs on Remote Desktop, or Android Internal Storage dirs)
-                            val bookmarkFolders = remember(isRemoteTab, currentList.bookmarks, currentList.isInternalStorage) {
-                                when {
-                                    isRemoteTab && currentList.bookmarks.isNotEmpty() -> currentList.bookmarks
-                                    isRemoteTab -> listOf(
-                                        com.example.core.model.BookmarkFolder("home", "Home", ""),
-                                        com.example.core.model.BookmarkFolder("desktop", "Desktop", "Desktop"),
-                                        com.example.core.model.BookmarkFolder("documents", "Documents", "Documents"),
-                                        com.example.core.model.BookmarkFolder("downloads", "Downloads", "Downloads"),
-                                        com.example.core.model.BookmarkFolder("pictures", "Pictures", "Pictures"),
-                                        com.example.core.model.BookmarkFolder("videos", "Videos", "Videos"),
-                                        com.example.core.model.BookmarkFolder("music", "Music", "Music"),
-                                        com.example.core.model.BookmarkFolder("applications", "Applications", "Applications"),
-                                    )
-                                    currentList.isInternalStorage && localStorageTreeUri == null -> listOf(
-                                        com.example.core.model.BookmarkFolder("home", "Internal", ""),
-                                        com.example.core.model.BookmarkFolder("download", "Download", "Download"),
-                                        com.example.core.model.BookmarkFolder("dcim", "DCIM", "DCIM"),
-                                        com.example.core.model.BookmarkFolder("pictures", "Pictures", "Pictures"),
-                                        com.example.core.model.BookmarkFolder("documents", "Documents", "Documents"),
-                                        com.example.core.model.BookmarkFolder("music", "Music", "Music"),
-                                        com.example.core.model.BookmarkFolder("movies", "Movies", "Movies"),
-                                    )
-                                    else -> emptyList()
-                                }
-                            }
-                            if (bookmarkFolders.isNotEmpty()) {
+                            // Quick Device Folder Shortcuts when full storage is active
+                            if (currentList.isInternalStorage && localStorageTreeUri == null) {
+                                val shortcuts = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies")
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.testTag("file_bookmarks_row"),
                                 ) {
-                                    items(bookmarkFolders, key = { it.id }) { bm ->
-                                        val selected = currentList.relativePath == bm.relativePath ||
-                                            (bm.relativePath.isNotEmpty() && currentList.relativePath.startsWith("${bm.relativePath}/"))
+                                    items(shortcuts) { folder ->
                                         FilterChip(
-                                            selected = selected,
+                                            selected = currentList.relativePath == folder ||
+                                                currentList.relativePath.startsWith("$folder/"),
                                             onClick = {
-                                                if (isRemoteTab) onRefreshRemote(bm.relativePath)
-                                                else onRefreshLocal(bm.relativePath, showHiddenFiles)
+                                                if (isRemoteTab) onRefreshRemote(folder)
+                                                else onRefreshLocal(folder, showHiddenFiles)
                                             },
-                                            label = { Text(bm.label) },
+                                            label = { Text(folder) },
                                             leadingIcon = {
                                                 Icon(Icons.Filled.Folder, null, modifier = Modifier.size(14.dp))
                                             },
-                                            modifier = Modifier.testTag("bookmark_${bm.id}"),
                                         )
                                     }
                                 }
                             }
 
-                            // Action Row: New Folder / Mount Folder / Pick & Send / Up / Allow All Files
+                            // Action Row: Choose Folder / Send File / Up / Grant All Files Access
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        newFolderNameDraft = ""
-                                        showCreateFolderDialog = true
-                                    },
-                                    enabled = !isRemoteTab || isRemoteConnected,
-                                    border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.7f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("create_folder_button"),
-                                ) {
-                                    Icon(Icons.Filled.CreateNewFolder, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("New Folder", color = RemoteTextPrimary)
-                                }
-
                                 if (!isRemoteTab) {
                                     OutlinedButton(
                                         onClick = { folderPickerLauncher.launch(null) },
@@ -1364,24 +1271,9 @@ fun FileManagerActionScreen(
                         placeholder = { Text("Search files and folders…") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isRemoteTab && isRemoteConnected && searchQuery.isNotBlank()) {
-                                    IconButton(
-                                        onClick = { onSearchRemote(searchQuery.trim(), currentList.relativePath) },
-                                        modifier = Modifier.testTag("remote_search_submit_button"),
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Search remote files", tint = RemoteCyanGlow)
-                                    }
-                                }
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                        searchQuery = ""
-                                        if (isRemoteTab && isRemoteConnected) {
-                                            onRefreshRemote(currentList.relativePath)
-                                        }
-                                    }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                                    }
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
                                 }
                             }
                         },

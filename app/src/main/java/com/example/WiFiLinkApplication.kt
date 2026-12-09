@@ -19,7 +19,6 @@ import com.example.core.data.PreferencesRepository
 import com.example.core.data.SpeedHistoryRepository
 import com.example.core.data.TrustedPeerEntity
 import com.example.core.data.TrustedPeerRepository
-import com.example.core.firebase.OnlineParentalRepository
 import com.example.core.model.ConnectionState
 import com.example.core.model.DevicePlatform
 import com.example.core.model.DiscoveredPeer
@@ -92,7 +91,6 @@ class WiFiLinkContainer(context: Context) {
     )
     val speedHistoryRepository = SpeedHistoryRepository(database.speedTestDao())
     val connectionHistoryRepository = ConnectionHistoryRepository(database.connectionHistoryDao())
-    val onlineParentalRepository = OnlineParentalRepository(appContext)
 
     val lanNetworkMonitor = LanNetworkMonitor(appContext)
     val internetSpeedTester = InternetSpeedTester()
@@ -100,9 +98,6 @@ class WiFiLinkContainer(context: Context) {
 
     @Volatile
     var cachedPeerId: String = "local-device"
-
-    @Volatile
-    var cachedDeviceName: String = "WiFiLink Device"
 
     @Volatile
     var cachedLocalStorageTreeUri: String? = null
@@ -154,11 +149,6 @@ class WiFiLinkContainer(context: Context) {
 
     init {
         lanNetworkMonitor.start()
-        nsdDiscoveryManager.configureTlsProber(
-            cryptoManager = cryptoManager,
-            deviceNameProvider = { cachedDeviceName },
-            identityProvider = { ensureIdentity() },
-        )
         appScope.launch {
             server.listeningPort.collect { port ->
                 _hostDiscoverable.value = port != null
@@ -167,7 +157,6 @@ class WiFiLinkContainer(context: Context) {
         appScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 cachedLocalStorageTreeUri = prefs.localStorageTreeUri
-                cachedDeviceName = prefs.deviceName
             }
         }
         // Start Host Mode in background whenever Wi-Fi/LAN is active (does NOT block on Camera/Mic/UI open)
@@ -454,8 +443,6 @@ class WiFiLinkContainer(context: Context) {
                     HostForegroundService.stopAudioStream(appContext)
                 }
             },
-            accountEmailProvider = { authRepository.currentUser.value?.email },
-            accountMobileProvider = { authRepository.currentUser.value?.mobileNumber },
         )
     }
 
@@ -512,13 +499,13 @@ class WiFiLinkContainer(context: Context) {
     }
 
     fun connectToPeer(peer: DiscoveredPeer) {
-        val current = authRepository.currentUser.value
-        if (current?.canAccessRemoteControl != true) return
+        if (authRepository.currentUser.value?.canAccessRemoteControl != true) return
         manuallyDisconnectedPeerIds.remove(peer.peerId)
         appScope.launch {
             val id = ensureIdentity()
             val prefs = preferencesRepository.preferencesFlow.first()
             val plat = lanNetworkMonitor.detectLocalPlatform()
+            val accountName = authRepository.currentUser.value?.username
             client.connect(
                 identity = id,
                 localDeviceName = prefs.deviceName,
@@ -534,16 +521,13 @@ class WiFiLinkContainer(context: Context) {
                     pinCode = null,
                     trustDuration = prefs.defaultTrustDuration,
                 ),
-                localAccountName = current.username,
-                localAccountEmail = current.email,
-                localAccountMobile = current.mobileNumber,
+                localAccountName = accountName,
             )
         }
     }
 
     fun connectToTrustedPeer(entity: TrustedPeerEntity, discoveredFallback: DiscoveredPeer? = null) {
-        val current = authRepository.currentUser.value
-        if (current?.canAccessRemoteControl != true) return
+        if (authRepository.currentUser.value?.canAccessRemoteControl != true) return
         manuallyDisconnectedPeerIds.remove(entity.peerId)
         appScope.launch {
             val id = ensureIdentity()
@@ -554,6 +538,7 @@ class WiFiLinkContainer(context: Context) {
             val targetPort = liveMatch?.port ?: entity.lastPort
             val peerPlat = runCatching { DevicePlatform.valueOf(entity.platform) }
                 .getOrDefault(DevicePlatform.ANDROID_PHONE)
+            val accountName = authRepository.currentUser.value?.username
             client.connect(
                 identity = id,
                 localDeviceName = prefs.deviceName,
@@ -569,9 +554,7 @@ class WiFiLinkContainer(context: Context) {
                     pinCode = null,
                     trustDuration = prefs.defaultTrustDuration,
                 ),
-                localAccountName = current.username,
-                localAccountEmail = current.email,
-                localAccountMobile = current.mobileNumber,
+                localAccountName = accountName,
             )
         }
     }
