@@ -243,3 +243,114 @@ data class PairingQrPayload(
         }
     }
 }
+
+sealed interface ManualTargetParseResult {
+    data class QrUri(val rawUri: String) : ManualTargetParseResult
+    data class HostPort(val host: String, val port: Int) : ManualTargetParseResult
+    data object Invalid : ManualTargetParseResult
+}
+
+object ManualTargetParser {
+    const val DEFAULT_TLS_PORT = 49152
+
+    fun parse(rawInput: String, portInput: String): ManualTargetParseResult {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return ManualTargetParseResult.Invalid
+        if (trimmed.startsWith("wifilink://pair?", ignoreCase = true)) {
+            return if (PairingQrPayload.parse(trimmed) != null) {
+                ManualTargetParseResult.QrUri(trimmed)
+            } else {
+                ManualTargetParseResult.Invalid
+            }
+        }
+
+        val strippedScheme = trimmed
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .removePrefix("tcp://")
+            .removePrefix("tls://")
+            .substringBefore('/')
+            .trim()
+        if (strippedScheme.isEmpty()) return ManualTargetParseResult.Invalid
+
+        var parsedHost = strippedScheme
+        var embeddedPort: Int? = null
+        if (strippedScheme.startsWith("[")) {
+            val closeIdx = strippedScheme.indexOf(']')
+            if (closeIdx > 1) {
+                parsedHost = strippedScheme.substring(1, closeIdx).trim()
+                val after = strippedScheme.substring(closeIdx + 1)
+                if (after.startsWith(":")) {
+                    embeddedPort = after.drop(1).toIntOrNull()?.takeIf { it in 1..65535 }
+                }
+            }
+        } else {
+            val firstColon = strippedScheme.indexOf(':')
+            val lastColon = strippedScheme.lastIndexOf(':')
+            if (firstColon > 0 && firstColon == lastColon) {
+                val portCandidate = strippedScheme.substring(lastColon + 1).toIntOrNull()
+                if (portCandidate != null && portCandidate in 1..65535) {
+                    parsedHost = strippedScheme.substring(0, lastColon).trim()
+                    embeddedPort = portCandidate
+                }
+            }
+        }
+
+        if (parsedHost.isBlank()) return ManualTargetParseResult.Invalid
+        val explicitFieldPort = portInput.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val resolvedPort = embeddedPort ?: explicitFieldPort ?: DEFAULT_TLS_PORT
+        return ManualTargetParseResult.HostPort(host = parsedHost, port = resolvedPort)
+    }
+}
+
+fun isJpegVideoFrame(flags: Int, data: ByteArray): Boolean {
+    return (flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0 ||
+        (data.size >= 2 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte())
+}
+
+@Serializable
+enum class ConnectionMode(val label: String, val shortLabel: String) {
+    AUTO("Auto (LAN + Online)", "Auto"),
+    LAN_ONLY("LAN Only (Direct Wi-Fi)", "LAN"),
+    ONLINE_ONLY("Online Only (Internet WebRTC)", "Online"),
+}
+
+@Serializable
+enum class ParentalDeviceRole(val label: String) {
+    PARENT("Parent Controller"),
+    CHILD("Child Device"),
+}
+
+@Serializable
+enum class ActiveTransportKind(val label: String) {
+    NONE("Disconnected"),
+    LAN_MTLS("LAN mTLS (Direct)"),
+    ONLINE_WEBRTC("Online WebRTC (DTLS-SRTP)"),
+    CLOUD_RELAY("Cloud Signaling Relay"),
+}
+
+@Serializable
+enum class HybridConnectionQuality(val label: String) {
+    EXCELLENT("Excellent"),
+    GOOD("Good"),
+    FAIR("Fair"),
+    POOR("Poor"),
+    OFFLINE("Offline"),
+}
+
+data class HybridConnectionDiagnostics(
+    val selectedMode: ConnectionMode = ConnectionMode.AUTO,
+    val activeTransport: ActiveTransportKind = ActiveTransportKind.NONE,
+    val isConnected: Boolean = false,
+    val isFallbackInProgress: Boolean = false,
+    val iceState: String = "IDLE",
+    val quality: HybridConnectionQuality = HybridConnectionQuality.OFFLINE,
+    val latencyMs: Long = -1L,
+    val networkType: String = "UNKNOWN",
+    val targetDeviceId: String? = null,
+    val targetDeviceName: String? = null,
+    val usingTurnRelay: Boolean = false,
+    val rtdbActive: Boolean = false,
+    val lastSyncEpochMs: Long = 0L,
+    val statusDetail: String = "Ready",
+)

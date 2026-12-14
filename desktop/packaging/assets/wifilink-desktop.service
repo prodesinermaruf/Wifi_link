@@ -1,0 +1,13 @@
+[Unit]
+Description=WiFiLink Desktop Remote Host Service
+After=graphical-session.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wifilink-desktop --headless-host
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

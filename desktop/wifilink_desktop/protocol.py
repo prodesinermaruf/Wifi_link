@@ -114,10 +114,10 @@ class DesktopIdentity:
     cert_path: Path
     key_path: Path
     fingerprint: str
-    private_key: ec.EllipticCurvePrivateKey
+    private_key: object
 
     def sign_nonce(self, nonce: str) -> str:
-        sig = self.private_key.sign(nonce.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
+        sig = self.private_key.sign(nonce.encode("utf-8"), ec.ECDSA(hashes.SHA256()))  # type: ignore[attr-defined]
         return base64.b64encode(sig).decode("ascii")
 
 
@@ -162,6 +162,7 @@ def load_or_create_identity(config_dir: Path) -> DesktopIdentity:
             encryption_algorithm=serialization.NoEncryption(),
         )
     )
+    os.chmod(key_path, 0o600)
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     fp = compute_cert_fingerprint(cert.public_bytes(serialization.Encoding.DER))
     id_file.write_text(json.dumps({"peer_id": peer_id, "fingerprint": fp}, indent=2), encoding="utf-8")
@@ -249,15 +250,99 @@ class LocalTrustStore:
             self.peers[peer_id].is_revoked = True
             self._save()
 
+    def remove_peer(self, peer_id: str) -> None:
+        if peer_id in self.peers:
+            del self.peers[peer_id]
+            self._save()
 
-def write_control_packet(sock: ssl.SSLSocket, payload: dict) -> None:
+    def revoke_all(self) -> None:
+        for rec in self.peers.values():
+            rec.is_revoked = True
+        self._save()
+
+
+@dataclass
+class PermissionPolicy:
+    setup_completed: bool = False
+    allow_screen_share: bool = False
+    allow_remote_input: bool = False
+    allow_file_access: bool = False
+    allow_app_control: bool = False
+    session_locked: bool = False
+
+    def to_wire_status(self) -> dict:
+        return {
+            "type": "permission_policy_status",
+            "allowScreenShare": self.allow_screen_share and not self.session_locked,
+            "allowRemoteInput": self.allow_remote_input and not self.session_locked,
+            "allowFileAccess": self.allow_file_access and not self.session_locked,
+            "allowAppControl": self.allow_app_control and not self.session_locked,
+            "sessionLocked": self.session_locked,
+        }
+
+
+class PermissionPolicyStore:
+    """Explicit consent store for WiFiLink Desktop capabilities (opt-in by default)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.policy = PermissionPolicy()
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.policy = PermissionPolicy(
+                setup_completed=bool(data.get("setup_completed", False)),
+                allow_screen_share=bool(data.get("allow_screen_share", False)),
+                allow_remote_input=bool(data.get("allow_remote_input", False)),
+                allow_file_access=bool(data.get("allow_file_access", False)),
+                allow_app_control=bool(data.get("allow_app_control", False)),
+                session_locked=bool(data.get("session_locked", False)),
+            )
+        except Exception:
+            self.policy = PermissionPolicy()
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(asdict(self.policy), indent=2), encoding="utf-8")
+
+    def apply_update(
+        self,
+        *,
+        setup_completed: Optional[bool] = None,
+        allow_screen_share: Optional[bool] = None,
+        allow_remote_input: Optional[bool] = None,
+        allow_file_access: Optional[bool] = None,
+        allow_app_control: Optional[bool] = None,
+        session_locked: Optional[bool] = None,
+    ) -> PermissionPolicy:
+        if setup_completed is not None:
+            self.policy.setup_completed = setup_completed
+        if allow_screen_share is not None:
+            self.policy.allow_screen_share = allow_screen_share
+        if allow_remote_input is not None:
+            self.policy.allow_remote_input = allow_remote_input
+        if allow_file_access is not None:
+            self.policy.allow_file_access = allow_file_access
+        if allow_app_control is not None:
+            self.policy.allow_app_control = allow_app_control
+        if session_locked is not None:
+            self.policy.session_locked = session_locked
+        self.save()
+        return self.policy
+
+
+def write_control_packet(sock: socket.socket, payload: dict) -> None:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     header = struct.pack(">HBI", WIRE_MAGIC, TYPE_CONTROL, len(raw))
     sock.sendall(header + raw)
 
 
 def write_video_packet(
-    sock: ssl.SSLSocket,
+    sock: socket.socket,
     flags: int,
     pts_us: int,
     width: int,

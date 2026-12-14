@@ -2,6 +2,7 @@ package com.example.core.network
 
 import com.example.core.data.ConnectionHistoryRecorder
 import com.example.core.data.TrustedPeerStore
+import com.example.core.firebase.FirebaseClientProvider
 import com.example.core.model.AudioFramePacket
 import com.example.core.model.ControlMessage
 import com.example.core.model.DevicePlatform
@@ -46,6 +47,7 @@ data class HostSessionInfo(
     val remoteAddress: String,
     val connectedAtMs: Long,
     val controllerAccountName: String? = null,
+    val controllerAccountEmail: String? = null,
 )
 
 class WiFiLinkServer(
@@ -59,10 +61,12 @@ class WiFiLinkServer(
         val output: DataOutputStream,
         val writeMutex: Mutex = Mutex(),
         val h264Queue: Channel<VideoFramePacket> = Channel(capacity = 120),
+        val audioQueue: Channel<AudioFramePacket> = Channel(capacity = 32),
         val pendingJpegFrame: AtomicReference<VideoFramePacket?> = AtomicReference(null),
         val jpegSendScheduled: AtomicBoolean = AtomicBoolean(false),
     ) {
         var writerJob: Job? = null
+        var audioWriterJob: Job? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -88,6 +92,7 @@ class WiFiLinkServer(
 
     private var currentPin: String = cryptoManager.generateSixDigitPin()
     private val pendingDecisions = ConcurrentHashMap<String, CompletableDeferred<TrustDuration?>>()
+    private val cancelledDownloadIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var autoAcceptSameLanPeers: Boolean = false
@@ -111,16 +116,44 @@ class WiFiLinkServer(
     private var installedAppsProvider: () -> List<com.example.core.model.InstalledAppSummary> = { emptyList() }
     private var launchAppHandler: (String) -> Unit = {}
     private var screenTimePolicyHandler: (ControlMessage.ScreenTimePolicy) -> Unit = {}
+    private var systemInfoProvider: () -> ControlMessage.SystemInfoResponse = { ControlMessage.SystemInfoResponse() }
+    private var fileSearchHandler: (ControlMessage.FileSearchRequest) -> ControlMessage.FileListResponse = { req ->
+        fileListProvider(req.relativePath)
+    }
     private var onRemoteInputCommand: ((ControlMessage) -> Unit)? = null
     private var onStreamControlRequested: ((ControlMessage.StreamControl) -> Unit)? = null
     private var onAudioControlRequested: ((ControlMessage.AudioStreamControl) -> Unit)? = null
+    private var onCameraControlRequested: ((ControlMessage.CameraStreamControl) -> Unit)? = null
     private var onClientSessionChanged: ((Boolean) -> Unit)? = null
+    private var accountEmailProvider: () -> String? = { null }
+    private var accountMobileProvider: () -> String? = { null }
+    private var audioStatusProvider: () -> ControlMessage.AudioStreamStatus? = { null }
+    private var cameraStatusProvider: () -> ControlMessage.CameraStreamStatus? = { null }
+    private var isExternalSessionActiveProvider: () -> Boolean = { false }
+    private var externalAudioFrameSink: ((AudioFramePacket) -> Unit)? = null
+    private var externalControlBroadcastSink: ((ControlMessage) -> Unit)? = null
+
+    private data class IncomingUploadState(
+        val destination: com.example.host.TransferDestinationFile,
+        val destinationDirPath: String,
+    )
+
+    private val externalUploadsBySession =
+        ConcurrentHashMap<String, MutableMap<String, IncomingUploadState>>()
 
     fun currentPin(): String = currentPin
 
     fun rotatePin(): String {
         currentPin = cryptoManager.generateSixDigitPin()
         return currentPin
+    }
+
+    fun setExternalBroadcastSinks(
+        onAudioFrame: ((AudioFramePacket) -> Unit)?,
+        onControlBroadcast: ((ControlMessage) -> Unit)?,
+    ) {
+        externalAudioFrameSink = onAudioFrame
+        externalControlBroadcastSink = onControlBroadcast
     }
 
     fun configureCallbacks(
@@ -139,10 +172,20 @@ class WiFiLinkServer(
         installedAppsProvider: () -> List<com.example.core.model.InstalledAppSummary> = { emptyList() },
         onLaunchApp: (String) -> Unit = {},
         onScreenTimePolicyReceived: (ControlMessage.ScreenTimePolicy) -> Unit = {},
+        systemInfoProvider: () -> ControlMessage.SystemInfoResponse = { ControlMessage.SystemInfoResponse() },
+        fileSearchHandler: (ControlMessage.FileSearchRequest) -> ControlMessage.FileListResponse = { req ->
+            fileListProvider(req.relativePath)
+        },
         onInputCommand: (ControlMessage) -> Unit,
         onStreamControl: (ControlMessage.StreamControl) -> Unit,
         onAudioControl: (ControlMessage.AudioStreamControl) -> Unit = {},
+        onCameraControl: (ControlMessage.CameraStreamControl) -> Unit = {},
         onClientSessionChanged: (Boolean) -> Unit = {},
+        accountEmailProvider: () -> String? = { null },
+        accountMobileProvider: () -> String? = { null },
+        audioStatusProvider: () -> ControlMessage.AudioStreamStatus? = { null },
+        cameraStatusProvider: () -> ControlMessage.CameraStreamStatus? = { null },
+        isExternalSessionActive: () -> Boolean = { false },
     ) {
         screenSharingActiveProvider = isScreenSharingActive
         remoteInputReadyProvider = isRemoteInputReady
@@ -155,10 +198,216 @@ class WiFiLinkServer(
         this.installedAppsProvider = installedAppsProvider
         this.launchAppHandler = onLaunchApp
         this.screenTimePolicyHandler = onScreenTimePolicyReceived
+        this.systemInfoProvider = systemInfoProvider
+        this.fileSearchHandler = fileSearchHandler
         onRemoteInputCommand = onInputCommand
         onStreamControlRequested = onStreamControl
         onAudioControlRequested = onAudioControl
+        onCameraControlRequested = onCameraControl
         this.onClientSessionChanged = onClientSessionChanged
+        this.accountEmailProvider = accountEmailProvider
+        this.accountMobileProvider = accountMobileProvider
+        this.audioStatusProvider = audioStatusProvider
+        this.cameraStatusProvider = cameraStatusProvider
+        this.isExternalSessionActiveProvider = isExternalSessionActive
+    }
+
+    suspend fun handleExternalControlMessage(
+        sessionKey: String,
+        msg: ControlMessage,
+        reply: suspend (ControlMessage) -> Unit,
+    ) {
+        val uploads = externalUploadsBySession.getOrPut(sessionKey) {
+            ConcurrentHashMap<String, IncomingUploadState>()
+        }
+        dispatchControlMessage(
+            msg = msg,
+            incomingUploads = uploads,
+            isClosed = { !externalUploadsBySession.containsKey(sessionKey) },
+            reply = reply,
+        )
+    }
+
+    fun cleanupExternalSession(sessionKey: String) {
+        val uploads = externalUploadsBySession.remove(sessionKey) ?: return
+        uploads.values.forEach { upload ->
+            runCatching { upload.destination.outputStream.close() }
+        }
+        uploads.clear()
+    }
+
+    private suspend fun dispatchControlMessage(
+        msg: ControlMessage,
+        incomingUploads: MutableMap<String, IncomingUploadState>,
+        isClosed: () -> Boolean,
+        reply: suspend (ControlMessage) -> Unit,
+    ) {
+        when (msg) {
+            is ControlMessage.HeartbeatPing -> {
+                reply(
+                    ControlMessage.HeartbeatPong(
+                        seq = msg.seq,
+                        echoedSentAtMs = msg.sentAtMs,
+                        hostScreenSharing = screenSharingActiveProvider(),
+                        hostRemoteControlReady = remoteInputReadyProvider(),
+                        batteryPercent = batteryPercentProvider(),
+                    ),
+                )
+            }
+            is ControlMessage.FileListRequest -> {
+                reply(fileListProvider(msg.relativePath))
+            }
+            is ControlMessage.FileSearchRequest -> {
+                reply(fileSearchHandler(msg))
+            }
+            is ControlMessage.FileActionRequest -> {
+                val (listResp, previewResp) = fileActionHandler(msg)
+                reply(listResp)
+                if (previewResp != null) {
+                    reply(previewResp)
+                }
+            }
+            is ControlMessage.FileDownloadRequest -> {
+                scope.launch(Dispatchers.IO) {
+                    val transferId = java.util.UUID.randomUUID().toString()
+                    val src = fileDownloadStreamProvider(msg.relativePath)
+                    if (src == null) {
+                        runCatching {
+                            reply(
+                                ControlMessage.FileTransferComplete(
+                                    transferId = transferId,
+                                    success = false,
+                                    error = "File unavailable on connected device",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    try {
+                        reply(
+                            ControlMessage.FileTransferStart(
+                                transferId = transferId,
+                                fileName = src.fileName,
+                                destinationDirPath = "",
+                                totalBytes = src.totalBytes,
+                                mimeType = src.mimeType,
+                            ),
+                        )
+                        val buf = ByteArray(48 * 1024)
+                        var idx = 0
+                        var cancelled = false
+                        src.inputStream.use { stream ->
+                            while (isActive && !isClosed()) {
+                                if (cancelledDownloadIds.remove(transferId)) {
+                                    cancelled = true
+                                    break
+                                }
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                if (cancelledDownloadIds.remove(transferId)) {
+                                    cancelled = true
+                                    break
+                                }
+                                val b64 = android.util.Base64.encodeToString(buf, 0, read, android.util.Base64.NO_WRAP)
+                                reply(
+                                    ControlMessage.FileTransferChunk(
+                                        transferId = transferId,
+                                        chunkIndex = idx++,
+                                        dataBase64 = b64,
+                                    ),
+                                )
+                            }
+                        }
+                        if (cancelled) {
+                            reply(
+                                ControlMessage.FileTransferComplete(
+                                    transferId = transferId,
+                                    success = false,
+                                    error = "Transfer cancelled",
+                                ),
+                            )
+                        } else {
+                            reply(
+                                ControlMessage.FileTransferComplete(
+                                    transferId = transferId,
+                                    success = true,
+                                ),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        runCatching {
+                            reply(
+                                ControlMessage.FileTransferComplete(
+                                    transferId = transferId,
+                                    success = false,
+                                    error = e.localizedMessage ?: "Transfer failed",
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            is ControlMessage.FileTransferStart -> {
+                val dest = fileUploadDestinationProvider(
+                    msg.destinationDirPath,
+                    msg.fileName,
+                    msg.mimeType,
+                )
+                if (dest != null) {
+                    incomingUploads.remove(msg.transferId)?.destination?.outputStream?.let {
+                        runCatching { it.close() }
+                    }
+                    incomingUploads[msg.transferId] = IncomingUploadState(dest, msg.destinationDirPath)
+                }
+            }
+            is ControlMessage.FileTransferChunk -> {
+                incomingUploads[msg.transferId]?.let { upload ->
+                    runCatching {
+                        val bytes = android.util.Base64.decode(msg.dataBase64, android.util.Base64.DEFAULT)
+                        upload.destination.outputStream.write(bytes)
+                    }
+                }
+            }
+            is ControlMessage.FileTransferComplete -> {
+                val upload = incomingUploads.remove(msg.transferId)
+                if (upload != null) {
+                    runCatching {
+                        upload.destination.outputStream.flush()
+                        upload.destination.outputStream.close()
+                    }
+                    if (msg.success) {
+                        reply(fileListProvider(upload.destinationDirPath))
+                    }
+                }
+            }
+            is ControlMessage.FileTransferCancel -> {
+                cancelledDownloadIds.add(msg.transferId)
+                val cancelledUpload = incomingUploads.remove(msg.transferId)
+                if (cancelledUpload != null) {
+                    runCatching { cancelledUpload.destination.outputStream.close() }
+                }
+            }
+            is ControlMessage.InstalledAppsRequest -> {
+                reply(ControlMessage.InstalledAppsResponse(installedAppsProvider()))
+            }
+            is ControlMessage.LaunchAppRequest -> launchAppHandler(msg.packageName)
+            is ControlMessage.ScreenTimePolicy -> screenTimePolicyHandler(msg)
+            is ControlMessage.SystemInfoRequest -> {
+                reply(systemInfoProvider())
+            }
+            is ControlMessage.StreamControl -> onStreamControlRequested?.invoke(msg)
+            is ControlMessage.AudioStreamControl -> onAudioControlRequested?.invoke(msg)
+            is ControlMessage.CameraStreamControl -> onCameraControlRequested?.invoke(msg)
+            is ControlMessage.InputTap,
+            is ControlMessage.InputTouch,
+            is ControlMessage.InputMove,
+            is ControlMessage.InputDrag,
+            is ControlMessage.InputScroll,
+            is ControlMessage.InputKey,
+            is ControlMessage.InputText,
+            is ControlMessage.InputSystemAction -> onRemoteInputCommand?.invoke(msg)
+            else -> {}
+        }
     }
 
     fun start(identity: DeviceCryptoIdentity, localDeviceName: String, localPlatform: DevicePlatform, preferredPort: Int = 49152): Int? {
@@ -245,7 +494,7 @@ class WiFiLinkServer(
     }
 
     fun sendVideoFrame(frame: VideoFramePacket) {
-        val currentSessions = sessions.values.toList()
+        val currentSessions = ArrayList(sessions.values)
         if (currentSessions.isEmpty()) return
         if ((frame.flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0) {
             for (session in currentSessions) {
@@ -264,20 +513,35 @@ class WiFiLinkServer(
         }
     }
 
-    fun sendAudioFrame(frame: AudioFramePacket) {
-        val currentSessions = sessions.values.toList()
-        if (currentSessions.isEmpty()) return
-        for (session in currentSessions) {
-            scope.launch {
+    private fun startAudioDrainLoop(session: ClientSession) {
+        if (session.audioWriterJob?.isActive == true) return
+        session.audioWriterJob = scope.launch {
+            for (pkt in session.audioQueue) {
+                if (session.socket.isClosed) break
                 session.writeMutex.withLock {
-                    runCatching { WireCodec.writeAudioFrame(session.output, frame) }
+                    runCatching { WireCodec.writeAudioFrame(session.output, pkt) }
                 }
             }
         }
     }
 
+    fun sendAudioFrame(frame: AudioFramePacket) {
+        externalAudioFrameSink?.invoke(frame)
+        val currentSessions = ArrayList(sessions.values)
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            if (session.socket.isClosed) continue
+            startAudioDrainLoop(session)
+            if (!session.audioQueue.trySend(frame).isSuccess) {
+                session.audioQueue.tryReceive()
+                session.audioQueue.trySend(frame)
+            }
+        }
+    }
+
     fun notifyStreamStatus(status: ControlMessage.StreamStatus) {
-        val currentSessions = sessions.values.toList()
+        externalControlBroadcastSink?.invoke(status)
+        val currentSessions = ArrayList(sessions.values)
         if (currentSessions.isEmpty()) return
         for (session in currentSessions) {
             scope.launch {
@@ -289,7 +553,21 @@ class WiFiLinkServer(
     }
 
     fun notifyAudioStatus(status: ControlMessage.AudioStreamStatus) {
-        val currentSessions = sessions.values.toList()
+        externalControlBroadcastSink?.invoke(status)
+        val currentSessions = ArrayList(sessions.values)
+        if (currentSessions.isEmpty()) return
+        for (session in currentSessions) {
+            scope.launch {
+                session.writeMutex.withLock {
+                    runCatching { WireCodec.writeControl(session.output, status) }
+                }
+            }
+        }
+    }
+
+    fun notifyCameraStatus(status: ControlMessage.CameraStreamStatus) {
+        externalControlBroadcastSink?.invoke(status)
+        val currentSessions = ArrayList(sessions.values)
         if (currentSessions.isEmpty()) return
         for (session in currentSessions) {
             scope.launch {
@@ -301,7 +579,8 @@ class WiFiLinkServer(
     }
 
     fun sendActiveAppStatus(status: ControlMessage.ActiveAppStatus) {
-        val currentSessions = sessions.values.toList()
+        externalControlBroadcastSink?.invoke(status)
+        val currentSessions = ArrayList(sessions.values)
         if (currentSessions.isEmpty()) return
         for (session in currentSessions) {
             scope.launch {
@@ -321,14 +600,20 @@ class WiFiLinkServer(
         closeClientSession(session, reason, revoked, sendNotice = true)
         publishConnectedClients()
         if (sessions.isEmpty()) {
-            onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+            if (!isExternalSessionActiveProvider()) {
+                onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+                onCameraControlRequested?.invoke(ControlMessage.CameraStreamControl(enabled = false))
+            }
             onClientSessionChanged?.invoke(false)
         }
     }
 
     fun disconnectActiveClient(reason: String = "Host stopped session", revoked: Boolean = false) {
-        onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
-        val all = sessions.values.toList()
+        if (!isExternalSessionActiveProvider()) {
+            onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+            onCameraControlRequested?.invoke(ControlMessage.CameraStreamControl(enabled = false))
+        }
+        val all = ArrayList(sessions.values)
         sessions.clear()
         for (session in all) {
             closeClientSession(session, reason, revoked, sendNotice = true)
@@ -359,8 +644,11 @@ class WiFiLinkServer(
         }
         session.pendingJpegFrame.set(null)
         session.h264Queue.close()
+        session.audioQueue.close()
         session.writerJob?.cancel()
         session.writerJob = null
+        session.audioWriterJob?.cancel()
+        session.audioWriterJob = null
     }
 
     fun stop() {
@@ -399,6 +687,11 @@ class WiFiLinkServer(
             val helloPacket = WireCodec.readPacket(input) as? WirePacket.Control ?: return
             val clientHello = helloPacket.message as? ControlMessage.Hello ?: return
 
+            val hostEmail = FirebaseClientProvider.normalizeEmail(accountEmailProvider())
+            val hostMobile = FirebaseClientProvider.normalizeMobileNumber(accountMobileProvider()).takeIf { it.isNotEmpty() }
+            val clientEmail = FirebaseClientProvider.normalizeEmail(clientHello.accountEmail)
+            val clientMobile = FirebaseClientProvider.normalizeMobileNumber(clientHello.accountMobile).takeIf { it.isNotEmpty() }
+
             val hostNonce = cryptoManager.generateNonceBase64()
             WireCodec.writeControl(
                 output,
@@ -408,6 +701,8 @@ class WiFiLinkServer(
                     platform = localPlatform,
                     fingerprint = identity.fingerprint,
                     nonce = hostNonce,
+                    accountEmail = hostEmail,
+                    accountMobile = hostMobile,
                 ),
             )
 
@@ -418,6 +713,28 @@ class WiFiLinkServer(
                 WireCodec.writeControl(
                     output,
                     ControlMessage.AuthResult(accepted = false, reason = "Cryptographic signature verification failed"),
+                )
+                return
+            }
+
+            if (hostEmail != null && (clientEmail == null || clientEmail != hostEmail)) {
+                WireCodec.writeControl(
+                    output,
+                    ControlMessage.AuthResult(
+                        accepted = false,
+                        reason = "Account mismatch: both devices must sign in with the same Google email.",
+                    ),
+                )
+                return
+            }
+
+            if (hostMobile != null && (clientMobile == null || clientMobile != hostMobile)) {
+                WireCodec.writeControl(
+                    output,
+                    ControlMessage.AuthResult(
+                        accepted = false,
+                        reason = "Mobile number mismatch: use the same registered mobile number on both devices.",
+                    ),
                 )
                 return
             }
@@ -520,6 +837,7 @@ class WiFiLinkServer(
                 remoteAddress = socket.inetAddress?.hostAddress ?: "",
                 connectedAtMs = sessionStartedAtMs,
                 controllerAccountName = clientHello.accountName?.takeIf { it.isNotBlank() },
+                controllerAccountEmail = clientEmail,
             )
             val session = ClientSession(
                 info = sessionInfo,
@@ -544,193 +862,37 @@ class WiFiLinkServer(
                 activeAppStatusProvider()?.let { status ->
                     WireCodec.writeControl(output, status)
                 }
+                audioStatusProvider()?.let { audioStatus ->
+                    WireCodec.writeControl(output, audioStatus)
+                }
+                cameraStatusProvider()?.let { camStatus ->
+                    WireCodec.writeControl(output, camStatus)
+                }
             }
             onClientSessionChanged?.invoke(true)
 
             socket.soTimeout = 8_000
             var hostOutcome = "Host session ended"
-            data class IncomingUpload(
-                val destination: com.example.host.TransferDestinationFile,
-                val destinationDirPath: String,
-            )
-            val incomingUploads = mutableMapOf<String, IncomingUpload>()
+            val incomingUploads = mutableMapOf<String, IncomingUploadState>()
             try {
                 while (!socket.isClosed) {
                     val packet = WireCodec.readPacket(input)
                     if (packet is WirePacket.Control) {
-                        when (val msg = packet.message) {
-                            is ControlMessage.HeartbeatPing -> {
-                                session.writeMutex.withLock {
-                                    WireCodec.writeControl(
-                                        output,
-                                        ControlMessage.HeartbeatPong(
-                                            seq = msg.seq,
-                                            echoedSentAtMs = msg.sentAtMs,
-                                            hostScreenSharing = screenSharingActiveProvider(),
-                                            hostRemoteControlReady = remoteInputReadyProvider(),
-                                            batteryPercent = batteryPercentProvider(),
-                                        ),
-                                    )
-                                }
-                            }
-                            is ControlMessage.FileListRequest -> {
-                                val resp = fileListProvider(msg.relativePath)
-                                session.writeMutex.withLock {
-                                    WireCodec.writeControl(output, resp)
-                                }
-                            }
-                            is ControlMessage.FileActionRequest -> {
-                                val (listResp, previewResp) = fileActionHandler(msg)
-                                session.writeMutex.withLock {
-                                    WireCodec.writeControl(output, listResp)
-                                    if (previewResp != null) {
-                                        WireCodec.writeControl(output, previewResp)
-                                    }
-                                }
-                            }
-                            is ControlMessage.FileDownloadRequest -> {
-                                scope.launch(Dispatchers.IO) {
-                                    val transferId = java.util.UUID.randomUUID().toString()
-                                    val src = fileDownloadStreamProvider(msg.relativePath)
-                                    if (src == null) {
-                                        session.writeMutex.withLock {
-                                            runCatching {
-                                                WireCodec.writeControl(
-                                                    output,
-                                                    ControlMessage.FileTransferComplete(
-                                                        transferId = transferId,
-                                                        success = false,
-                                                        error = "File unavailable on connected device",
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                        return@launch
-                                    }
-                                    try {
-                                        session.writeMutex.withLock {
-                                            WireCodec.writeControl(
-                                                output,
-                                                ControlMessage.FileTransferStart(
-                                                    transferId = transferId,
-                                                    fileName = src.fileName,
-                                                    destinationDirPath = "",
-                                                    totalBytes = src.totalBytes,
-                                                    mimeType = src.mimeType,
-                                                ),
-                                            )
-                                        }
-                                        val buf = ByteArray(96 * 1024)
-                                        var idx = 0
-                                        src.inputStream.use { stream ->
-                                            while (isActive && !socket.isClosed) {
-                                                val read = stream.read(buf)
-                                                if (read <= 0) break
-                                                val b64 = android.util.Base64.encodeToString(buf, 0, read, android.util.Base64.NO_WRAP)
-                                                session.writeMutex.withLock {
-                                                    WireCodec.writeControl(
-                                                        output,
-                                                        ControlMessage.FileTransferChunk(
-                                                            transferId = transferId,
-                                                            chunkIndex = idx++,
-                                                            dataBase64 = b64,
-                                                        ),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        session.writeMutex.withLock {
-                                            WireCodec.writeControl(
-                                                output,
-                                                ControlMessage.FileTransferComplete(
-                                                    transferId = transferId,
-                                                    success = true,
-                                                ),
-                                            )
-                                        }
-                                    } catch (e: Exception) {
-                                        session.writeMutex.withLock {
-                                            runCatching {
-                                                WireCodec.writeControl(
-                                                    output,
-                                                    ControlMessage.FileTransferComplete(
-                                                        transferId = transferId,
-                                                        success = false,
-                                                        error = e.localizedMessage ?: "Transfer failed",
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            is ControlMessage.FileTransferStart -> {
-                                val dest = fileUploadDestinationProvider(
-                                    msg.destinationDirPath,
-                                    msg.fileName,
-                                    msg.mimeType,
-                                )
-                                if (dest != null) {
-                                    incomingUploads.remove(msg.transferId)?.destination?.outputStream?.let {
-                                        runCatching { it.close() }
-                                    }
-                                    incomingUploads[msg.transferId] = IncomingUpload(dest, msg.destinationDirPath)
-                                }
-                            }
-                            is ControlMessage.FileTransferChunk -> {
-                                incomingUploads[msg.transferId]?.let { upload ->
-                                    runCatching {
-                                        val bytes = android.util.Base64.decode(msg.dataBase64, android.util.Base64.DEFAULT)
-                                        upload.destination.outputStream.write(bytes)
-                                    }
-                                }
-                            }
-                            is ControlMessage.FileTransferComplete -> {
-                                val upload = incomingUploads.remove(msg.transferId)
-                                if (upload != null) {
-                                    runCatching {
-                                        upload.destination.outputStream.flush()
-                                        upload.destination.outputStream.close()
-                                    }
-                                    if (msg.success) {
-                                        val updatedList = fileListProvider(upload.destinationDirPath)
-                                        session.writeMutex.withLock {
-                                            WireCodec.writeControl(output, updatedList)
-                                        }
-                                    }
-                                }
-                            }
-                            is ControlMessage.InstalledAppsRequest -> {
-                                val apps = installedAppsProvider()
-                                session.writeMutex.withLock {
-                                    WireCodec.writeControl(
-                                        output,
-                                        ControlMessage.InstalledAppsResponse(apps),
-                                    )
-                                }
-                            }
-                            is ControlMessage.LaunchAppRequest -> {
-                                launchAppHandler(msg.packageName)
-                            }
-                            is ControlMessage.ScreenTimePolicy -> {
-                                screenTimePolicyHandler(msg)
-                            }
-                            is ControlMessage.StreamControl -> onStreamControlRequested?.invoke(msg)
-                            is ControlMessage.AudioStreamControl -> onAudioControlRequested?.invoke(msg)
-                            is ControlMessage.InputTap,
-                            is ControlMessage.InputTouch,
-                            is ControlMessage.InputMove,
-                            is ControlMessage.InputDrag,
-                            is ControlMessage.InputScroll,
-                            is ControlMessage.InputKey,
-                            is ControlMessage.InputText,
-                            is ControlMessage.InputSystemAction -> onRemoteInputCommand?.invoke(msg)
-                            is ControlMessage.DisconnectNotice -> {
-                                hostOutcome = msg.reason
-                                break
-                            }
-                            else -> {}
+                        val msg = packet.message
+                        if (msg is ControlMessage.DisconnectNotice) {
+                            hostOutcome = msg.reason
+                            break
                         }
+                        dispatchControlMessage(
+                            msg = msg,
+                            incomingUploads = incomingUploads,
+                            isClosed = { socket.isClosed },
+                            reply = { response ->
+                                session.writeMutex.withLock {
+                                    runCatching { WireCodec.writeControl(output, response) }
+                                }
+                            },
+                        )
                     }
                 }
             } finally {
@@ -766,7 +928,10 @@ class WiFiLinkServer(
                 closeClientSession(session, reason = "Session closed", revoked = false, sendNotice = false)
                 publishConnectedClients()
                 if (sessions.isEmpty()) {
-                    onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+                    if (!isExternalSessionActiveProvider()) {
+                        onAudioControlRequested?.invoke(ControlMessage.AudioStreamControl(enabled = false))
+                        onCameraControlRequested?.invoke(ControlMessage.CameraStreamControl(enabled = false))
+                    }
                     onClientSessionChanged?.invoke(false)
                 }
             } else if (session != null) {

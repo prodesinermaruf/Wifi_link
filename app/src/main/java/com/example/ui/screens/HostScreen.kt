@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,6 +73,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.controller.QrCodeTools
 import com.example.core.model.ActiveAppInfo
+import com.example.core.model.HybridConnectionDiagnostics
 import com.example.core.model.IncomingPairingRequest
 import com.example.core.model.NetworkReadiness
 import com.example.core.model.TrustDuration
@@ -86,6 +86,7 @@ import com.example.ui.components.launchAllFilesAccessRequest
 import com.example.ui.components.launchDeviceAdminActivation
 import com.example.ui.components.openDeviceAdminSettings
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalRemoteColors
 import com.example.ui.theme.LocalStatusColors
 
 @Composable
@@ -120,6 +121,8 @@ fun HostScreen(
     onEmergencyStop: () -> Unit,
     onDisconnectClient: (String) -> Unit = {},
     onPermissionsChanged: () -> Unit = {},
+    hybridDiagnostics: HybridConnectionDiagnostics = HybridConnectionDiagnostics(),
+    isInternetAvailable: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -239,6 +242,8 @@ fun HostScreen(
                     hostDiscoverable = hostDiscoverable,
                     isSharingScreen = isSharingScreen,
                     isAccessibilityEnabled = isAccessibilityEnabled,
+                    hybridDiagnostics = hybridDiagnostics,
+                    isInternetAvailable = isInternetAvailable,
                     onToggleDiscoverable = onToggleDiscoverable,
                     onEmergencyStop = onEmergencyStop,
                 )
@@ -388,10 +393,13 @@ private fun HostHeroCard(
     hostDiscoverable: Boolean,
     isSharingScreen: Boolean,
     isAccessibilityEnabled: Boolean,
+    hybridDiagnostics: HybridConnectionDiagnostics,
+    isInternetAvailable: Boolean,
     onToggleDiscoverable: (Boolean) -> Unit,
     onEmergencyStop: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
+    val remoteColors = LocalRemoteColors.current
     Surface(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, statusColors.hairlineBorder),
@@ -413,8 +421,8 @@ private fun HostHeroCard(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xCC0B1117),
-                                Color(0xF00B1117),
+                                remoteColors.scrimTop,
+                                remoteColors.scrimBottom,
                             ),
                         ),
                     ),
@@ -434,18 +442,18 @@ private fun HostHeroCard(
                         Text(
                             text = "Host Mode · $deviceName",
                             style = MaterialTheme.typography.titleLarge,
-                            color = Color.White,
+                            color = remoteColors.textPrimary,
                         )
                         Text(
-                            text = networkReadiness.networkLabel,
+                            text = "${networkReadiness.networkLabel} · ${hybridDiagnostics.networkType}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8),
+                            color = remoteColors.textMuted,
                         )
                     }
                     Switch(
                         checked = hostDiscoverable,
                         onCheckedChange = onToggleDiscoverable,
-                        enabled = networkReadiness.isWifiOrLanConnected || hostDiscoverable,
+                        enabled = networkReadiness.isWifiOrLanConnected || isInternetAvailable || hostDiscoverable,
                         modifier = Modifier.testTag("host_discoverable_switch"),
                     )
                 }
@@ -458,16 +466,18 @@ private fun HostHeroCard(
                     StatusBadge(
                         text = when {
                             isSharingScreen -> "LIVE SCREEN SHARING"
+                            hostDiscoverable && isInternetAvailable && isAccessibilityEnabled -> "HYBRID LAN + ONLINE READY"
                             hostDiscoverable && isAccessibilityEnabled -> "AUTO-HOST & SCREEN READY"
                             hostDiscoverable -> "DISCOVERABLE ON LAN"
+                            isInternetAvailable -> "ONLINE WEBRTC STANDBY"
                             else -> "HOST OFFLINE"
                         },
                         textColor = when {
                             isSharingScreen || (hostDiscoverable && isAccessibilityEnabled) -> statusColors.healthy
-                            hostDiscoverable -> Color(0xFF22D3EE)
-                            else -> Color(0xFF94A3B8)
+                            hostDiscoverable || isInternetAvailable -> remoteColors.cyanGlow
+                            else -> remoteColors.textMuted
                         },
-                        containerColor = Color(0xFF131C26),
+                        containerColor = remoteColors.badgeContainer,
                     )
                     if (hostDiscoverable || isSharingScreen) {
                         Button(
@@ -766,8 +776,10 @@ private fun PermissionGatesCard(
                 icon = Icons.Filled.Mic,
                 title = "5. Device Audio & Microphone",
                 subtitle = when {
-                    isStreamingAudio -> "Live audio streaming active over TLS"
-                    isAudioPermissionGranted -> "Granted — ready for live microphone and MediaProjection device playback audio"
+                    isStreamingAudio && isSharingScreen -> "Streaming live Screen + Device Audio over LAN / WebRTC"
+                    isStreamingAudio -> "Live microphone audio streaming active over LAN / WebRTC"
+                    isAudioPermissionGranted && isSharingScreen -> "Granted — Microphone & Screen Share Device Audio ready"
+                    isAudioPermissionGranted -> "Mic ready — enable Screen Share (Gate 2) for internal Device Audio capture"
                     else -> "Required for Real-Time Audio streaming & recording from Host device"
                 },
                 isReady = isAudioPermissionGranted,
@@ -776,35 +788,19 @@ private fun PermissionGatesCard(
                 buttonTestTag = "audio_permission_setup_button",
             )
 
-            // Gate 6: Background Battery Optimization
+            // Gate 6: Zero-permission Always-On Background Running
             val context = LocalContext.current
-            val isUnrestrictedBattery = remember(context) {
-                runCatching {
-                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                }.getOrDefault(true)
-            }
             GateRow(
                 icon = Icons.Filled.Refresh,
                 title = "6. Always-On Background Running",
-                subtitle = if (isUnrestrictedBattery) {
-                    "Unrestricted battery active — Host, discovery & remote control stay live in background"
-                } else {
-                    "Set Battery to Unrestricted in Android Settings so background streaming & connections never sleep"
-                },
-                isReady = isUnrestrictedBattery,
-                actionLabel = if (isUnrestrictedBattery) "Verified" else "Unrestrict",
+                subtitle = "Active automatically via Foreground Service, JobScheduler & FCM wake — no battery permission required",
+                isReady = true,
+                actionLabel = "Active",
                 onAction = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            },
-                        )
-                    }
+                    com.example.host.HostForegroundService.startListening(context)
+                    com.example.host.BackgroundKeepaliveJobService.ensurePeriodicScheduled(context)
                 },
-                buttonTestTag = "battery_optimization_button",
+                buttonTestTag = "host_background_active_button",
             )
 
             // Gate 7: Device Administrator

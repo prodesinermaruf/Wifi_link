@@ -26,6 +26,8 @@ import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 class WavAudioRecorder {
@@ -216,6 +218,23 @@ class WavAudioRecorder {
     }
 
     @Synchronized
+    fun restartWithFormatIfEmpty(newSampleRateHz: Int, newChannels: Int): Boolean {
+        val file = targetFile ?: return false
+        val clampedSr = newSampleRateHz.coerceIn(8_000, 48_000)
+        val clampedCh = newChannels.coerceIn(1, 2)
+        if (bytesWritten > 0L || outputStream == null) return false
+        if (sampleRateHz == clampedSr && channels == clampedCh) return false
+        runCatching { outputStream?.close() }
+        val fos = BufferedOutputStream(FileOutputStream(file, false))
+        fos.write(createWavHeader(clampedSr, clampedCh, BITS_PER_SAMPLE, 0L))
+        fos.flush()
+        this.outputStream = fos
+        this.sampleRateHz = clampedSr
+        this.channels = clampedCh
+        return true
+    }
+
+    @Synchronized
     fun writePcm(pcmBytes: ByteArray): Pair<Long, Long> {
         val stream = outputStream ?: return 0L to 0L
         if (pcmBytes.isNotEmpty()) {
@@ -258,6 +277,7 @@ class WavAudioRecorder {
 class RemoteAudioEngine(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
+    private val trackLock = Any()
 
     private val _state = MutableStateFlow(RemoteAudioState())
     val state: StateFlow<RemoteAudioState> = _state.asStateFlow()
@@ -267,6 +287,14 @@ class RemoteAudioEngine(context: Context) {
 
     private val _playingPath = MutableStateFlow<String?>(null)
     val playingPath: StateFlow<String?> = _playingPath.asStateFlow()
+
+    private var activeRemoteSampleRateHz: Int = WavAudioRecorder.DEFAULT_SAMPLE_RATE
+    private var activeRemoteChannels: Int = WavAudioRecorder.DEFAULT_CHANNELS
+
+    private val playbackQueue = ArrayBlockingQueue<AudioFramePacket>(20)
+    @Volatile
+    private var playbackWorkerRunning = false
+    private var playbackThread: Thread? = null
 
     private var audioTrack: AudioTrack? = null
     private var trackSampleRate = 0
@@ -287,8 +315,10 @@ class RemoteAudioEngine(context: Context) {
 
     fun setListeningIntent(listening: Boolean, source: AudioSourceMode = _state.value.source) {
         synchronized(lock) {
-            if (!listening) {
-                releaseAudioTrackLocked()
+            if (listening) {
+                ensurePlaybackWorkerLocked()
+            } else {
+                stopPlaybackWorkerLocked()
             }
             _state.value = _state.value.copy(
                 isListening = listening,
@@ -300,32 +330,68 @@ class RemoteAudioEngine(context: Context) {
     }
 
     fun setMuted(muted: Boolean) {
+        if (muted) {
+            playbackQueue.clear()
+            synchronized(trackLock) {
+                runCatching { audioTrack?.pause() }
+                runCatching { audioTrack?.flush() }
+            }
+        } else {
+            synchronized(trackLock) {
+                runCatching { audioTrack?.play() }
+            }
+        }
         _state.value = _state.value.copy(isControllerMuted = muted)
     }
 
     fun onRemoteAudioStatus(status: ControlMessage.AudioStreamStatus) {
-        _state.value = _state.value.copy(
-            hostStreaming = status.active,
-            source = status.source,
-            statusMessage = status.message ?: if (status.active) "Streaming ${status.source.label}" else null,
-        )
+        synchronized(lock) {
+            if (status.sampleRateHz in 8_000..48_000) {
+                activeRemoteSampleRateHz = status.sampleRateHz
+            }
+            if (status.channels in 1..2) {
+                activeRemoteChannels = status.channels
+            }
+            if (!status.active) {
+                stopPlaybackWorkerLocked()
+                _state.value = _state.value.copy(
+                    isListening = false,
+                    hostStreaming = false,
+                    source = status.source,
+                    liveLevel = 0f,
+                    statusMessage = status.message,
+                )
+            } else {
+                _state.value = _state.value.copy(
+                    hostStreaming = true,
+                    source = status.source,
+                    statusMessage = status.message ?: "Streaming ${status.source.label}",
+                )
+            }
+        }
     }
 
     fun onRemoteAudioFrame(frame: AudioFramePacket) {
         val level = WavAudioRecorder.computePcmLevel(frame.data)
         var recBytes = _state.value.recordingBytes
         var recDur = _state.value.recordingDurationMs
+        val validSr = frame.sampleRateHz.coerceIn(8_000, 48_000)
+        val validCh = frame.channels.coerceIn(1, 2)
 
         synchronized(lock) {
+            activeRemoteSampleRateHz = validSr
+            activeRemoteChannels = validCh
+
             val current = _state.value
             if (current.isListening && !current.isControllerMuted && frame.data.isNotEmpty()) {
-                val track = ensureAudioTrackLocked(frame.sampleRateHz, frame.channels)
-                runCatching {
-                    track?.write(frame.data, 0, frame.data.size, AudioTrack.WRITE_NON_BLOCKING)
+                ensurePlaybackWorkerLocked()
+                while (!playbackQueue.offer(frame)) {
+                    playbackQueue.poll() ?: break
                 }
             }
             val recorder = wavRecorder
             if (recorder != null && current.isRecording && !recordingFromLocalMic) {
+                recorder.restartWithFormatIfEmpty(validSr, validCh)
                 val (bytes, dur) = recorder.writePcm(frame.data)
                 recBytes = bytes
                 recDur = dur
@@ -347,8 +413,8 @@ class RemoteAudioEngine(context: Context) {
             val recorder = WavAudioRecorder()
             recorder.start(
                 outputFile = file,
-                sampleRateHz = WavAudioRecorder.DEFAULT_SAMPLE_RATE,
-                channels = WavAudioRecorder.DEFAULT_CHANNELS,
+                sampleRateHz = activeRemoteSampleRateHz,
+                channels = activeRemoteChannels,
             )
             wavRecorder = recorder
             recordingFromLocalMic = false
@@ -529,7 +595,9 @@ class RemoteAudioEngine(context: Context) {
             stopRecording()
         }
         synchronized(lock) {
-            releaseAudioTrackLocked()
+            stopPlaybackWorkerLocked()
+            activeRemoteSampleRateHz = WavAudioRecorder.DEFAULT_SAMPLE_RATE
+            activeRemoteChannels = WavAudioRecorder.DEFAULT_CHANNELS
             _state.value = _state.value.copy(
                 isListening = false,
                 hostStreaming = false,
@@ -539,16 +607,77 @@ class RemoteAudioEngine(context: Context) {
         }
     }
 
+    private fun ensurePlaybackWorkerLocked() {
+        if (playbackWorkerRunning && playbackThread?.isAlive == true) return
+        playbackWorkerRunning = true
+        playbackThread = Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            try {
+                while (playbackWorkerRunning) {
+                    val frame = try {
+                        playbackQueue.poll(150L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        continue
+                    } ?: continue
+
+                    val current = _state.value
+                    if (!playbackWorkerRunning || !current.isListening || current.isControllerMuted || frame.data.isEmpty()) {
+                        continue
+                    }
+
+                    val track = synchronized(trackLock) {
+                        ensureAudioTrackLocked(frame.sampleRateHz, frame.channels)
+                    } ?: continue
+
+                    val written = runCatching {
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            track.play()
+                        }
+                        track.write(frame.data, 0, frame.data.size, AudioTrack.WRITE_BLOCKING)
+                    }.getOrDefault(-1)
+
+                    if (written < 0) {
+                        synchronized(trackLock) {
+                            releaseAudioTrackLocked()
+                        }
+                    }
+                }
+            } finally {
+                synchronized(trackLock) {
+                    releaseAudioTrackLocked()
+                }
+            }
+        }, "WiFiLinkAudioPlayback").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopPlaybackWorkerLocked() {
+        playbackWorkerRunning = false
+        playbackQueue.clear()
+        val worker = playbackThread
+        playbackThread = null
+        worker?.interrupt()
+        if (worker != null && worker !== Thread.currentThread()) {
+            runCatching { worker.join(300L) }
+        }
+        synchronized(trackLock) {
+            releaseAudioTrackLocked()
+        }
+    }
+
     private fun ensureAudioTrackLocked(sampleRateHz: Int, channels: Int): AudioTrack? {
         val sr = sampleRateHz.coerceIn(8_000, 48_000)
         val ch = channels.coerceIn(1, 2)
-        if (audioTrack != null && trackSampleRate == sr && trackChannels == ch) {
+        if (audioTrack != null && trackSampleRate == sr && trackChannels == ch && audioTrack?.state == AudioTrack.STATE_INITIALIZED) {
             return audioTrack
         }
         releaseAudioTrackLocked()
         val channelMask = if (ch == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(sr, channelMask, AudioFormat.ENCODING_PCM_16BIT)
             .coerceAtLeast(4096)
+        val targetBufferSize = maxOf(minBuf * 4, (sr * ch * 2) / 2)
         return runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -564,10 +693,11 @@ class RemoteAudioEngine(context: Context) {
                         .setChannelMask(channelMask)
                         .build(),
                 )
-                .setBufferSizeInBytes(minBuf * 2)
+                .setBufferSizeInBytes(targetBufferSize)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
                 .apply {
+                    runCatching { setVolume(AudioTrack.getMaxVolume()) }
                     play()
                     audioTrack = this
                     trackSampleRate = sr

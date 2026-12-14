@@ -76,6 +76,38 @@ class AuthAndSpeedTest {
         assertFalse(security.verifyActivationCode("74124"))
         assertFalse(security.verifyActivationCode(""))
         assertFalse(security.verifyActivationCode("00000"))
+
+        val expectedOnlineParentPass = listOf("88", "88").joinToString("")
+        assertTrue(security.verifyOnlineParentPass(expectedOnlineParentPass))
+        assertTrue(security.verifyOnlineParentPass(" $expectedOnlineParentPass "))
+        assertFalse(security.verifyOnlineParentPass("1234"))
+        assertFalse(security.verifyOnlineParentPass(""))
+
+        val expectedSuperPass = listOf("maruf", "goand", "gaind").joinToString("")
+        assertTrue(security.verifySuperAdminPassword(expectedSuperPass))
+        assertFalse(security.verifySuperAdminPassword("wrong-super-pass"))
+        assertFalse(security.verifySuperAdminPassword(""))
+    }
+
+    @Test
+    fun `super admin unlock requires advanced role and valid password`() = runBlocking {
+        assertTrue(authRepo.registerNormal("kid_normal", "pass1234") is AuthResult.Success)
+        val expectedSuperPass = listOf("maruf", "goand", "gaind").joinToString("")
+        val normalAttempt = authRepo.unlockSuperAdmin(expectedSuperPass)
+        assertTrue(normalAttempt is AuthResult.Error)
+        assertFalse(authRepo.currentUser.value!!.canAccessSuperAdmin)
+
+        assertTrue(authRepo.registerAdvanced("74123", "parent_adv", "pass1234") is AuthResult.Success)
+        val badPassAttempt = authRepo.unlockSuperAdmin("incorrect")
+        assertTrue(badPassAttempt is AuthResult.Error)
+        assertFalse(authRepo.currentUser.value!!.canAccessSuperAdmin)
+
+        val okAttempt = authRepo.unlockSuperAdmin(expectedSuperPass)
+        assertTrue(okAttempt is AuthResult.Success)
+        assertTrue(authRepo.currentUser.value!!.canAccessSuperAdmin)
+
+        authRepo.lockSuperAdmin()
+        assertFalse(authRepo.currentUser.value!!.canAccessSuperAdmin)
     }
 
     @Test

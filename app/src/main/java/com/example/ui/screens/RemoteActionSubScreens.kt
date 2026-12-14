@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
@@ -159,6 +160,7 @@ import com.example.core.model.RemoteAudioState
 import com.example.core.model.RemoteFileEntry
 import com.example.core.model.StreamQualityPreset
 import com.example.core.model.SystemActionType
+import com.example.core.model.ThemePreference
 import com.example.core.model.TouchControlMode
 import com.example.core.model.TrustDuration
 import com.example.ui.components.DetectedAppPanel
@@ -166,18 +168,8 @@ import com.example.ui.components.GlassNavyCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.platformIcon
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalRemoteColors
 import com.example.ui.theme.LocalStatusColors
-import com.example.ui.theme.RemoteCyanGlow
-import com.example.ui.theme.RemoteElectricBlue
-import com.example.ui.theme.RemoteGlassStroke
-import com.example.ui.theme.RemoteNavyCard
-import com.example.ui.theme.RemoteNavyDeep
-import com.example.ui.theme.RemoteNavyMid
-import com.example.ui.theme.RemoteOnlineGreen
-import com.example.ui.theme.RemoteOnlineGreenContainer
-import com.example.ui.theme.RemotePurpleAccent
-import com.example.ui.theme.RemoteTextMuted
-import com.example.ui.theme.RemoteTextPrimary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -191,11 +183,12 @@ private fun ActionSubScreenScaffold(
     trailingAction: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val remoteColors = LocalRemoteColors.current
     BackHandler { onBack() }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(RemoteNavyDeep, RemoteNavyMid, RemoteNavyDeep))),
+            .background(Brush.verticalGradient(listOf(remoteColors.navyDeep, remoteColors.navyMid, remoteColors.navyDeep))),
     ) {
         Row(
             modifier = Modifier
@@ -211,20 +204,20 @@ private fun ActionSubScreenScaffold(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Remote Hub",
-                    tint = RemoteTextPrimary,
+                    tint = remoteColors.textPrimary,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = RemoteTextPrimary,
+                    color = remoteColors.textPrimary,
                     modifier = Modifier.testTag(titleTestTag),
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = RemoteTextMuted,
+                    color = remoteColors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -311,10 +304,15 @@ fun FileManagerActionScreen(
     onUploadLocalEntries: (List<RemoteFileEntry>, String) -> Unit,
     onUploadPickedUri: (Uri, String) -> Unit,
     onDownloadRemoteEntries: (List<RemoteFileEntry>) -> Unit,
+    onCreateFolder: (isRemoteTab: Boolean, String, String) -> Unit = { _, _, _ -> },
+    onSearchRemote: (String, String) -> Unit = { _, _ -> },
+    onSearchLocal: (String, String) -> Unit = { _, _ -> },
+    onCancelTransfer: (String) -> Unit = {},
     onDismissPreview: () -> Unit,
     onDismissTransferState: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val remoteColors = LocalRemoteColors.current
     val context = LocalContext.current
     var activeFileTab by rememberSaveable(isRemoteConnected) {
         mutableIntStateOf(if (isRemoteConnected) 0 else 1)
@@ -334,6 +332,8 @@ fun FileManagerActionScreen(
 
     var renameTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderNameDraft by remember { mutableStateOf("") }
     var propertiesTarget by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
 
@@ -437,8 +437,8 @@ fun FileManagerActionScreen(
         }
         AlertDialog(
             onDismissRequest = onDismissPreview,
-            containerColor = Color(0xFF0C1830),
-            title = { Text(activePreview.fileName, color = RemoteTextPrimary) },
+            containerColor = remoteColors.dialogContainer,
+            title = { Text(activePreview.fileName, color = remoteColors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -448,7 +448,7 @@ fun FileManagerActionScreen(
                         text = "${formatFileBytes(activePreview.sizeBytes)} · /${activePreview.relativePath}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
-                        color = RemoteCyanGlow,
+                        color = remoteColors.cyanGlow,
                     )
                     if (decodedBitmap != null) {
                         Image(
@@ -466,7 +466,7 @@ fun FileManagerActionScreen(
                         Text(
                             text = previewBody,
                             style = MaterialTheme.typography.bodySmall,
-                            color = RemoteTextPrimary,
+                            color = remoteColors.textPrimary,
                         )
                     }
                 }
@@ -491,7 +491,7 @@ fun FileManagerActionScreen(
                                 )
                             },
                         ) {
-                            Text("Open With", color = RemoteCyanGlow)
+                            Text("Open With", color = remoteColors.cyanGlow)
                         }
                         TextButton(
                             onClick = {
@@ -502,11 +502,11 @@ fun FileManagerActionScreen(
                                 )
                             },
                         ) {
-                            Text("Share", color = RemoteOnlineGreen)
+                            Text("Share", color = remoteColors.onlineGreen)
                         }
                     }
                     TextButton(onClick = onDismissPreview) {
-                        Text("Close", color = RemoteTextPrimary)
+                        Text("Close", color = remoteColors.textPrimary)
                     }
                 }
             },
@@ -529,9 +529,9 @@ fun FileManagerActionScreen(
                             onDismissPreview()
                         },
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, tint = RemoteOnlineGreen, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Download, contentDescription = null, tint = remoteColors.onlineGreen, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Download", color = RemoteOnlineGreen)
+                        Text("Download", color = remoteColors.onlineGreen)
                     }
                 }
             },
@@ -543,8 +543,8 @@ fun FileManagerActionScreen(
         val entryToRename = renameTarget!!
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = Color(0xFF0C1830),
-            title = { Text("Rename", color = RemoteTextPrimary, modifier = Modifier.testTag("rename_file_dialog")) },
+            containerColor = remoteColors.dialogContainer,
+            title = { Text("Rename", color = remoteColors.textPrimary, modifier = Modifier.testTag("rename_file_dialog")) },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
@@ -577,33 +577,33 @@ fun FileManagerActionScreen(
         val prop = propertiesTarget!!
         AlertDialog(
             onDismissRequest = { propertiesTarget = null },
-            containerColor = Color(0xFF0C1830),
-            title = { Text("Properties", color = RemoteTextPrimary) },
+            containerColor = remoteColors.dialogContainer,
+            title = { Text("Properties", color = remoteColors.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Name: ${prop.name}", color = RemoteTextPrimary, style = MaterialTheme.typography.bodySmall)
+                    Text("Name: ${prop.name}", color = remoteColors.textPrimary, style = MaterialTheme.typography.bodySmall)
                     Text(
                         "Path: /${prop.relativePath}",
-                        color = RemoteCyanGlow,
+                        color = remoteColors.cyanGlow,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                     )
                     Text(
                         "Type: ${if (prop.isDirectory) "Folder" else (prop.mimeType ?: "File")}",
-                        color = RemoteTextMuted,
+                        color = remoteColors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (!prop.isDirectory) {
                         Text(
                             "Size: ${formatFileBytes(prop.sizeBytes)} (${prop.sizeBytes} bytes)",
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                     if (prop.lastModifiedMs > 0L) {
                         Text(
                             "Modified: ${formatFileTimestamp(prop.lastModifiedMs)}",
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -611,7 +611,7 @@ fun FileManagerActionScreen(
             },
             confirmButton = {
                 TextButton(onClick = { propertiesTarget = null }) {
-                    Text("Close", color = RemoteCyanGlow)
+                    Text("Close", color = remoteColors.cyanGlow)
                 }
             },
         )
@@ -622,12 +622,12 @@ fun FileManagerActionScreen(
         val pathsToDelete = deleteConfirmPaths!!
         AlertDialog(
             onDismissRequest = { deleteConfirmPaths = null },
-            containerColor = Color(0xFF0C1830),
-            title = { Text("Delete ${pathsToDelete.size} item(s)?", color = RemoteTextPrimary) },
+            containerColor = remoteColors.dialogContainer,
+            title = { Text("Delete ${pathsToDelete.size} item(s)?", color = remoteColors.textPrimary) },
             text = {
                 Text(
                     "This permanently removes ${pathsToDelete.joinToString(", ") { it.substringAfterLast('/') }} from storage.",
-                    color = RemoteTextMuted,
+                    color = remoteColors.textMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -671,7 +671,7 @@ fun FileManagerActionScreen(
                         Icon(
                             imageVector = Icons.Filled.SelectAll,
                             contentDescription = "Toggle multi-select",
-                            tint = if (multiSelectMode) RemoteOnlineGreen else RemoteCyanGlow,
+                            tint = if (multiSelectMode) remoteColors.onlineGreen else remoteColors.cyanGlow,
                         )
                     }
                     IconButton(
@@ -680,7 +680,7 @@ fun FileManagerActionScreen(
                             else onRefreshLocal(localFileList.relativePath, showHiddenFiles)
                         },
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh files", tint = RemoteCyanGlow)
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh files", tint = remoteColors.cyanGlow)
                     }
                 }
             },
@@ -733,10 +733,10 @@ fun FileManagerActionScreen(
                             val hovered = draggingEntries.isNotEmpty() && downloadDropBounds?.contains(dragFingerRoot) == true
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (hovered) RemoteOnlineGreen.copy(alpha = 0.28f) else RemoteNavyCard,
+                                color = if (hovered) remoteColors.onlineGreen.copy(alpha = 0.28f) else remoteColors.navyCard,
                                 border = BorderStroke(
                                     width = if (hovered) 2.dp else 1.dp,
-                                    color = if (hovered) RemoteOnlineGreen else RemoteGlassStroke,
+                                    color = if (hovered) remoteColors.onlineGreen else remoteColors.glassStroke,
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -748,7 +748,7 @@ fun FileManagerActionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Icon(Icons.Filled.Download, null, tint = RemoteOnlineGreen, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.Download, null, tint = remoteColors.onlineGreen, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = if (draggingEntries.isNotEmpty()) {
@@ -757,7 +757,7 @@ fun FileManagerActionScreen(
                                             "Long-press & drag any file here to Download"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                     )
                                 }
                             }
@@ -767,13 +767,13 @@ fun FileManagerActionScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (sendHovered || externalOsDragHovered) {
-                                    RemoteCyanGlow.copy(alpha = 0.26f)
+                                    remoteColors.cyanGlow.copy(alpha = 0.26f)
                                 } else {
-                                    RemoteNavyCard
+                                    remoteColors.navyCard
                                 },
                                 border = BorderStroke(
                                     width = if (sendHovered || externalOsDragHovered) 2.dp else 1.dp,
-                                    color = if (sendHovered || externalOsDragHovered) RemoteCyanGlow else RemoteGlassStroke,
+                                    color = if (sendHovered || externalOsDragHovered) remoteColors.cyanGlow else remoteColors.glassStroke,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -785,12 +785,12 @@ fun FileManagerActionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = if (isRemoteConnected) "Drop to Send to $targetName" else "Connect to Drop-Send",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -798,10 +798,10 @@ fun FileManagerActionScreen(
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (shareHovered) RemotePurpleAccent.copy(alpha = 0.28f) else RemoteNavyCard,
+                                color = if (shareHovered) remoteColors.purpleAccent.copy(alpha = 0.28f) else remoteColors.navyCard,
                                 border = BorderStroke(
                                     width = if (shareHovered) 2.dp else 1.dp,
-                                    color = if (shareHovered) RemotePurpleAccent else RemoteGlassStroke,
+                                    color = if (shareHovered) remoteColors.purpleAccent else remoteColors.glassStroke,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -813,12 +813,12 @@ fun FileManagerActionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Icon(Icons.Filled.Share, null, tint = RemotePurpleAccent, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.Share, null, tint = remoteColors.purpleAccent, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "Drop to Share via Apps",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -831,8 +831,8 @@ fun FileManagerActionScreen(
                 // Multi-select Batch Action Bar
                 AnimatedVisibility(visible = multiSelectMode && selectedPaths.isNotEmpty()) {
                     Surface(
-                        color = Color(0xFF0E223D),
-                        border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.5f)),
+                        color = remoteColors.navyCardElevated,
+                        border = BorderStroke(1.dp, remoteColors.cyanGlow.copy(alpha = 0.5f)),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -847,7 +847,7 @@ fun FileManagerActionScreen(
                             Text(
                                 text = "${selectedPaths.size} selected",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = RemoteCyanGlow,
+                                color = remoteColors.cyanGlow,
                                 modifier = Modifier.align(Alignment.CenterVertically).padding(end = 6.dp),
                             )
                             val selectedEntries = currentList.entries.filter { it.relativePath in selectedPaths }
@@ -856,14 +856,14 @@ fun FileManagerActionScreen(
                                     onClick = { onDownloadRemoteEntries(selectedEntries) },
                                     enabled = isRemoteConnected && selectedEntries.any { !it.isDirectory },
                                 ) {
-                                    Text("Download", color = RemoteOnlineGreen)
+                                    Text("Download", color = remoteColors.onlineGreen)
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = { onUploadLocalEntries(selectedEntries, remoteFileList.relativePath) },
                                     enabled = isRemoteConnected && selectedEntries.any { !it.isDirectory },
                                 ) {
-                                    Text("Send", color = RemoteCyanGlow)
+                                    Text("Send", color = remoteColors.cyanGlow)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -875,7 +875,7 @@ fun FileManagerActionScreen(
                                     },
                                     enabled = selectedEntries.any { !it.isDirectory },
                                 ) {
-                                    Text("Share", color = RemotePurpleAccent)
+                                    Text("Share", color = remoteColors.purpleAccent)
                                 }
                             }
                             OutlinedButton(
@@ -885,7 +885,7 @@ fun FileManagerActionScreen(
                                     selectedPaths.clear()
                                 },
                             ) {
-                                Text("Copy", color = RemoteTextPrimary)
+                                Text("Copy", color = remoteColors.textPrimary)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -894,7 +894,7 @@ fun FileManagerActionScreen(
                                     selectedPaths.clear()
                                 },
                             ) {
-                                Text("Move", color = RemoteTextPrimary)
+                                Text("Move", color = remoteColors.textPrimary)
                             }
                             OutlinedButton(
                                 onClick = { deleteConfirmPaths = selectedPaths.toList() },
@@ -909,8 +909,8 @@ fun FileManagerActionScreen(
                 val activeClip = clipboard
                 if (activeClip != null && activeClip.isRemoteTab == isRemoteTab) {
                     Surface(
-                        color = Color(0xFF102A3A),
-                        border = BorderStroke(1.dp, RemoteOnlineGreen.copy(alpha = 0.6f)),
+                        color = remoteColors.onlineGreenContainer,
+                        border = BorderStroke(1.dp, remoteColors.onlineGreen.copy(alpha = 0.6f)),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -921,11 +921,11 @@ fun FileManagerActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.ContentPaste, null, tint = RemoteOnlineGreen, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.ContentPaste, null, tint = remoteColors.onlineGreen, modifier = Modifier.size(18.dp))
                             Text(
                                 text = "${activeClip.paths.size} item(s) ready to ${if (activeClip.isMove) "Move" else "Copy"}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = RemoteTextPrimary,
+                                color = remoteColors.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
                             Button(
@@ -938,7 +938,7 @@ fun FileManagerActionScreen(
                                 Text(if (activeClip.isMove) "Move Here" else "Paste Here")
                             }
                             TextButton(onClick = { clipboard = null }) {
-                                Text("Cancel", color = RemoteTextMuted)
+                                Text("Cancel", color = remoteColors.textMuted)
                             }
                         }
                     }
@@ -959,8 +959,8 @@ fun FileManagerActionScreen(
                         Surface(
                             onClick = { activeFileTab = 0 },
                             shape = CircleShape,
-                            color = if (isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
-                            border = BorderStroke(1.dp, if (isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
+                            color = if (isRemoteTab) remoteColors.cyanGlow else remoteColors.navyCard,
+                            border = BorderStroke(1.dp, if (isRemoteTab) remoteColors.cyanGlow else remoteColors.glassStroke),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -974,14 +974,14 @@ fun FileManagerActionScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Devices,
                                     contentDescription = null,
-                                    tint = if (isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
+                                    tint = if (isRemoteTab) MaterialTheme.colorScheme.onPrimary else remoteColors.cyanGlow,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Connected Device",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
+                                    color = if (isRemoteTab) MaterialTheme.colorScheme.onPrimary else remoteColors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -991,8 +991,8 @@ fun FileManagerActionScreen(
                         Surface(
                             onClick = { activeFileTab = 1 },
                             shape = CircleShape,
-                            color = if (!isRemoteTab) RemoteCyanGlow else RemoteNavyCard,
-                            border = BorderStroke(1.dp, if (!isRemoteTab) RemoteCyanGlow else RemoteGlassStroke),
+                            color = if (!isRemoteTab) remoteColors.cyanGlow else remoteColors.navyCard,
+                            border = BorderStroke(1.dp, if (!isRemoteTab) remoteColors.cyanGlow else remoteColors.glassStroke),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -1006,14 +1006,14 @@ fun FileManagerActionScreen(
                                 Icon(
                                     imageVector = Icons.Filled.PhoneAndroid,
                                     contentDescription = null,
-                                    tint = if (!isRemoteTab) Color(0xFF031422) else RemoteCyanGlow,
+                                    tint = if (!isRemoteTab) MaterialTheme.colorScheme.onPrimary else remoteColors.cyanGlow,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "This Device",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (!isRemoteTab) Color(0xFF031422) else RemoteTextPrimary,
+                                    color = if (!isRemoteTab) MaterialTheme.colorScheme.onPrimary else remoteColors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1050,12 +1050,12 @@ fun FileManagerActionScreen(
                                             fileTransferState.direction == FileTransferDirection.UPLOAD -> "Sending ${fileTransferState.fileName}…"
                                             else -> "Downloading ${fileTransferState.fileName}…"
                                         },
-                                        color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteTextPrimary,
+                                        color = if (fileTransferState.errorMessage != null) statusColors.danger else remoteColors.textPrimary,
                                         style = MaterialTheme.typography.titleSmall,
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(onClick = onDismissTransferState, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Dismiss transfer status", tint = RemoteTextMuted)
+                                        Icon(Icons.Filled.Close, contentDescription = "Dismiss transfer status", tint = remoteColors.textMuted)
                                     }
                                 }
                                 if (!fileTransferState.isComplete) {
@@ -1063,20 +1063,31 @@ fun FileManagerActionScreen(
                                         LinearProgressIndicator(
                                             progress = { progressFraction },
                                             modifier = Modifier.fillMaxWidth(),
-                                            color = RemoteCyanGlow,
+                                            color = remoteColors.cyanGlow,
                                         )
                                     } else {
                                         LinearProgressIndicator(
                                             modifier = Modifier.fillMaxWidth(),
-                                            color = RemoteCyanGlow,
+                                            color = remoteColors.cyanGlow,
                                         )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        TextButton(
+                                            onClick = { onCancelTransfer(fileTransferState.transferId) },
+                                            modifier = Modifier.testTag("cancel_transfer_button"),
+                                        ) {
+                                            Text("Cancel Transfer", color = LocalStatusColors.current.danger)
+                                        }
                                     }
                                 }
                                 Text(
                                     text = fileTransferState.errorMessage
                                         ?: fileTransferState.savedLocation?.let { "Saved to $it (${formatFileBytes(fileTransferState.bytesTransferred)})" }
                                         ?: "${formatFileBytes(fileTransferState.bytesTransferred)} / ${formatFileBytes(fileTransferState.totalBytes.coerceAtLeast(fileTransferState.bytesTransferred))}",
-                                    color = if (fileTransferState.errorMessage != null) statusColors.danger else RemoteCyanGlow,
+                                    color = if (fileTransferState.errorMessage != null) statusColors.danger else remoteColors.cyanGlow,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                 )
@@ -1099,7 +1110,7 @@ fun FileManagerActionScreen(
                                     Text(
                                         text = currentList.rootLabel,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1108,13 +1119,13 @@ fun FileManagerActionScreen(
                                         Text(
                                             text = "${formatFileBytes(currentList.freeBytes)} free of ${formatFileBytes(currentList.totalBytes)}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = RemoteTextMuted,
+                                            color = remoteColors.textMuted,
                                         )
                                         Spacer(Modifier.height(3.dp))
                                         LinearProgressIndicator(
                                             progress = { (used.toFloat() / currentList.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                                            color = RemoteCyanGlow,
-                                            trackColor = Color(0x331E293B),
+                                            color = remoteColors.cyanGlow,
+                                            trackColor = remoteColors.trackBg,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(4.dp)
@@ -1125,8 +1136,8 @@ fun FileManagerActionScreen(
                                 Spacer(Modifier.width(8.dp))
                                 StatusBadge(
                                     text = if (currentList.isInternalStorage) "All Files Access" else "Shared Space",
-                                    textColor = RemoteOnlineGreen,
-                                    containerColor = RemoteOnlineGreenContainer,
+                                    textColor = remoteColors.onlineGreen,
+                                    containerColor = remoteColors.onlineGreenContainer,
                                 )
                             }
 
@@ -1151,7 +1162,7 @@ fun FileManagerActionScreen(
                                     val seg = segments[index]
                                     val segPath = segments.take(index + 1).joinToString("/")
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("›", color = RemoteTextMuted, modifier = Modifier.padding(horizontal = 2.dp))
+                                        Text("›", color = remoteColors.textMuted, modifier = Modifier.padding(horizontal = 2.dp))
                                         FilterChip(
                                             selected = index == segments.lastIndex,
                                             onClick = {
@@ -1164,53 +1175,110 @@ fun FileManagerActionScreen(
                                 }
                             }
 
-                            // Quick Device Folder Shortcuts when full storage is active
-                            if (currentList.isInternalStorage && localStorageTreeUri == null) {
-                                val shortcuts = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies")
+                            // Quick Folder Bookmarks (Linux XDG dirs on Remote Desktop, or Android Internal Storage dirs)
+                            val bookmarkFolders = remember(isRemoteTab, currentList.bookmarks, currentList.isInternalStorage) {
+                                when {
+                                    isRemoteTab && currentList.bookmarks.isNotEmpty() -> currentList.bookmarks
+                                    isRemoteTab -> listOf(
+                                        com.example.core.model.BookmarkFolder("home", "Home", ""),
+                                        com.example.core.model.BookmarkFolder("desktop", "Desktop", "Desktop"),
+                                        com.example.core.model.BookmarkFolder("documents", "Documents", "Documents"),
+                                        com.example.core.model.BookmarkFolder("downloads", "Downloads", "Downloads"),
+                                        com.example.core.model.BookmarkFolder("pictures", "Pictures", "Pictures"),
+                                        com.example.core.model.BookmarkFolder("videos", "Videos", "Videos"),
+                                        com.example.core.model.BookmarkFolder("music", "Music", "Music"),
+                                        com.example.core.model.BookmarkFolder("applications", "Applications", "Applications"),
+                                    )
+                                    currentList.isInternalStorage && localStorageTreeUri == null -> listOf(
+                                        com.example.core.model.BookmarkFolder("home", "Internal", ""),
+                                        com.example.core.model.BookmarkFolder("dcim", "Gallery (DCIM)", "DCIM"),
+                                        com.example.core.model.BookmarkFolder("pictures", "Pictures", "Pictures"),
+                                        com.example.core.model.BookmarkFolder("movies", "Videos", "Movies"),
+                                        com.example.core.model.BookmarkFolder("download", "Download", "Download"),
+                                        com.example.core.model.BookmarkFolder("documents", "Documents", "Documents"),
+                                        com.example.core.model.BookmarkFolder("apks", "APKs (.apk)", "__SEARCH_APK__"),
+                                    )
+                                    else -> emptyList()
+                                }
+                            }
+                            if (bookmarkFolders.isNotEmpty()) {
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("file_bookmarks_row"),
                                 ) {
-                                    items(shortcuts) { folder ->
+                                    items(bookmarkFolders, key = { it.id }) { bm ->
+                                        val isApkBookmark = bm.relativePath == "__SEARCH_APK__"
+                                        val selected = if (isApkBookmark) {
+                                            selectedCategory == FileCategoryFilter.APKS
+                                        } else {
+                                            currentList.relativePath == bm.relativePath ||
+                                                (bm.relativePath.isNotEmpty() && currentList.relativePath.startsWith("${bm.relativePath}/"))
+                                        }
                                         FilterChip(
-                                            selected = currentList.relativePath == folder ||
-                                                currentList.relativePath.startsWith("$folder/"),
+                                            selected = selected,
                                             onClick = {
-                                                if (isRemoteTab) onRefreshRemote(folder)
-                                                else onRefreshLocal(folder, showHiddenFiles)
+                                                if (isApkBookmark) {
+                                                    selectedCategory = FileCategoryFilter.APKS
+                                                    if (isRemoteTab) onSearchRemote(".apk", "")
+                                                    else onSearchLocal(".apk", "")
+                                                } else {
+                                                    if (isRemoteTab) onRefreshRemote(bm.relativePath)
+                                                    else onRefreshLocal(bm.relativePath, showHiddenFiles)
+                                                }
                                             },
-                                            label = { Text(folder) },
+                                            label = { Text(bm.label) },
                                             leadingIcon = {
-                                                Icon(Icons.Filled.Folder, null, modifier = Modifier.size(14.dp))
+                                                Icon(
+                                                    imageVector = if (isApkBookmark) Icons.Filled.Android else Icons.Filled.Folder,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
                                             },
+                                            modifier = Modifier.testTag("bookmark_${bm.id}"),
                                         )
                                     }
                                 }
                             }
 
-                            // Action Row: Choose Folder / Send File / Up / Grant All Files Access
+                            // Action Row: New Folder / Mount Folder / Pick & Send / Up / Allow All Files
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        newFolderNameDraft = ""
+                                        showCreateFolderDialog = true
+                                    },
+                                    enabled = !isRemoteTab || isRemoteConnected,
+                                    border = BorderStroke(1.dp, remoteColors.cyanGlow.copy(alpha = 0.7f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("create_folder_button"),
+                                ) {
+                                    Icon(Icons.Filled.CreateNewFolder, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New Folder", color = remoteColors.textPrimary)
+                                }
+
                                 if (!isRemoteTab) {
                                     OutlinedButton(
                                         onClick = { folderPickerLauncher.launch(null) },
-                                        border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.7f)),
+                                        border = BorderStroke(1.dp, remoteColors.cyanGlow.copy(alpha = 0.7f)),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.testTag("choose_internal_storage_button"),
                                     ) {
-                                        Icon(Icons.Filled.FolderOpen, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Filled.FolderOpen, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Mount Folder", color = RemoteTextPrimary)
+                                        Text("Mount Folder", color = remoteColors.textPrimary)
                                     }
                                     if (localStorageTreeUri != null) {
                                         OutlinedButton(
                                             onClick = { onSetLocalStorageTreeUri(null) },
-                                            border = BorderStroke(1.dp, RemoteGlassStroke),
+                                            border = BorderStroke(1.dp, remoteColors.glassStroke),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         ) {
-                                            Text("Device Storage", color = RemoteCyanGlow)
+                                            Text("Device Storage", color = remoteColors.cyanGlow)
                                         }
                                     }
                                     if (!hasAllFilesAccess) {
@@ -1232,7 +1300,7 @@ fun FileManagerActionScreen(
                                     enabled = isRemoteConnected,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (isRemoteConnected) RemoteOnlineGreen.copy(alpha = 0.7f) else RemoteGlassStroke,
+                                        if (isRemoteConnected) remoteColors.onlineGreen.copy(alpha = 0.7f) else remoteColors.glassStroke,
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("pick_and_send_file_button"),
@@ -1240,11 +1308,11 @@ fun FileManagerActionScreen(
                                     Icon(
                                         Icons.Filled.Upload,
                                         null,
-                                        tint = if (isRemoteConnected) RemoteOnlineGreen else RemoteTextMuted,
+                                        tint = if (isRemoteConnected) remoteColors.onlineGreen else remoteColors.textMuted,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Pick & Send", color = if (isRemoteConnected) RemoteTextPrimary else RemoteTextMuted)
+                                    Text("Pick & Send", color = if (isRemoteConnected) remoteColors.textPrimary else remoteColors.textMuted)
                                 }
 
                                 if (currentList.relativePath.isNotEmpty()) {
@@ -1254,10 +1322,10 @@ fun FileManagerActionScreen(
                                             if (isRemoteTab) onRefreshRemote(parent)
                                             else onRefreshLocal(parent, showHiddenFiles)
                                         },
-                                        border = BorderStroke(1.dp, RemoteGlassStroke),
+                                        border = BorderStroke(1.dp, remoteColors.glassStroke),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
-                                        Text("Up", color = RemoteTextPrimary)
+                                        Text("Up", color = remoteColors.textPrimary)
                                     }
                                 }
                             }
@@ -1271,9 +1339,24 @@ fun FileManagerActionScreen(
                         placeholder = { Text("Search files and folders…") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isRemoteTab && isRemoteConnected && searchQuery.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { onSearchRemote(searchQuery.trim(), currentList.relativePath) },
+                                        modifier = Modifier.testTag("remote_search_submit_button"),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Search remote files", tint = remoteColors.cyanGlow)
+                                    }
+                                }
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = {
+                                        searchQuery = ""
+                                        if (isRemoteTab && isRemoteConnected) {
+                                            onRefreshRemote(currentList.relativePath)
+                                        }
+                                    }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                    }
                                 }
                             }
                         },
@@ -1348,22 +1431,22 @@ fun FileManagerActionScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.Devices, null, tint = RemoteCyanGlow, modifier = Modifier.size(34.dp))
+                                Icon(Icons.Filled.Devices, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(34.dp))
                                 Text(
                                     text = "No Connected Device Yet",
-                                    color = RemoteTextPrimary,
+                                    color = remoteColors.textPrimary,
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
                                     text = "Connect to another device on Wi-Fi or hotspot to browse its storage, download files, or long-press & drag files to share.",
-                                    color = RemoteTextMuted,
+                                    color = remoteColors.textMuted,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 OutlinedButton(
                                     onClick = { activeFileTab = 1 },
-                                    border = BorderStroke(1.dp, RemoteCyanGlow),
+                                    border = BorderStroke(1.dp, remoteColors.cyanGlow),
                                 ) {
-                                    Text("Browse This Device Instead", color = RemoteCyanGlow)
+                                    Text("Browse This Device Instead", color = remoteColors.cyanGlow)
                                 }
                             }
                         }
@@ -1384,14 +1467,14 @@ fun FileManagerActionScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.Folder, null, tint = RemoteCyanGlow, modifier = Modifier.size(34.dp))
+                                Icon(Icons.Filled.Folder, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(34.dp))
                                 Text(
                                     text = if (searchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) {
                                         "No Matching Files"
                                     } else {
                                         "Folder Is Empty"
                                     },
-                                    color = RemoteTextPrimary,
+                                    color = remoteColors.textPrimary,
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
@@ -1400,7 +1483,7 @@ fun FileManagerActionScreen(
                                     } else {
                                         "Navigate to Downloads, DCIM, or Documents to browse your device files."
                                     },
-                                    color = RemoteTextMuted,
+                                    color = remoteColors.textMuted,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -1440,9 +1523,9 @@ fun FileManagerActionScreen(
                             GlassNavyCard(
                                 cornerRadius = 14.dp,
                                 borderBrush = if (isSelected) {
-                                    Brush.linearGradient(listOf(RemoteCyanGlow, RemoteOnlineGreen))
+                                    Brush.linearGradient(listOf(remoteColors.cyanGlow, remoteColors.onlineGreen))
                                 } else {
-                                    Brush.linearGradient(listOf(RemoteGlassStroke, RemoteGlassStroke))
+                                    Brush.linearGradient(listOf(remoteColors.glassStroke, remoteColors.glassStroke))
                                 },
                             ) {
                                 Row(
@@ -1488,7 +1571,7 @@ fun FileManagerActionScreen(
                                             Icon(
                                                 imageVector = if (isSelected) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
                                                 contentDescription = "Select ${entry.name}",
-                                                tint = if (isSelected) RemoteCyanGlow else RemoteTextMuted,
+                                                tint = if (isSelected) remoteColors.cyanGlow else remoteColors.textMuted,
                                             )
                                         }
                                     } else if (!entry.isDirectory) {
@@ -1501,7 +1584,7 @@ fun FileManagerActionScreen(
                                             Icon(
                                                 imageVector = Icons.Filled.DragIndicator,
                                                 contentDescription = "Long-press and drag ${entry.name} to share",
-                                                tint = RemoteTextMuted,
+                                                tint = remoteColors.textMuted,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -1520,18 +1603,18 @@ fun FileManagerActionScreen(
                                         },
                                         contentDescription = null,
                                         tint = when {
-                                            entry.isDirectory -> RemoteCyanGlow
-                                            isImg -> RemotePurpleAccent
-                                            isVid || isAud -> RemoteOnlineGreen
+                                            entry.isDirectory -> remoteColors.cyanGlow
+                                            isImg -> remoteColors.purpleAccent
+                                            isVid || isAud -> remoteColors.onlineGreen
                                             isApk -> Color(0xFF4ADE80)
-                                            else -> RemoteElectricBlue
+                                            else -> remoteColors.electricBlue
                                         },
                                     )
 
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = entry.name,
-                                            color = RemoteTextPrimary,
+                                            color = remoteColors.textPrimary,
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1543,7 +1626,7 @@ fun FileManagerActionScreen(
                                         }
                                         Text(
                                             text = meta,
-                                            color = RemoteTextMuted,
+                                            color = remoteColors.textMuted,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             maxLines = 1,
@@ -1560,7 +1643,7 @@ fun FileManagerActionScreen(
                                                 Icon(
                                                     Icons.Filled.Download,
                                                     contentDescription = "Download ${entry.name}",
-                                                    tint = RemoteOnlineGreen,
+                                                    tint = remoteColors.onlineGreen,
                                                 )
                                             }
                                         } else {
@@ -1581,7 +1664,7 @@ fun FileManagerActionScreen(
                                                 Icon(
                                                     imageVector = if (isRemoteConnected) Icons.AutoMirrored.Filled.Send else Icons.Filled.Share,
                                                     contentDescription = if (isRemoteConnected) "Send ${entry.name}" else "Share ${entry.name}",
-                                                    tint = if (isRemoteConnected) RemoteCyanGlow else RemotePurpleAccent,
+                                                    tint = if (isRemoteConnected) remoteColors.cyanGlow else remoteColors.purpleAccent,
                                                 )
                                             }
                                         }
@@ -1595,7 +1678,7 @@ fun FileManagerActionScreen(
                                             Icon(
                                                 Icons.Filled.MoreVert,
                                                 contentDescription = "More actions for ${entry.name}",
-                                                tint = RemoteTextMuted,
+                                                tint = remoteColors.textMuted,
                                             )
                                         }
                                         DropdownMenu(
@@ -1715,8 +1798,8 @@ fun FileManagerActionScreen(
             }
             Surface(
                 shape = CircleShape,
-                color = Color(0xEE0F294A),
-                border = BorderStroke(1.5.dp, RemoteCyanGlow),
+                color = remoteColors.navyCardElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.5.dp, remoteColors.cyanGlow),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .offset {
@@ -1732,14 +1815,80 @@ fun FileManagerActionScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(16.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = RemoteTextPrimary,
+                        color = remoteColors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+
+        // Create Folder Modal Overlay
+        if (showCreateFolderDialog) {
+            androidx.activity.compose.BackHandler { showCreateFolderDialog = false }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(onClick = { showCreateFolderDialog = false }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = remoteColors.navyCard,
+                    border = BorderStroke(1.dp, remoteColors.glassStroke),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clickable(enabled = false, onClick = {}),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = "Create Folder",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = remoteColors.textPrimary,
+                            modifier = Modifier.testTag("create_folder_dialog"),
+                        )
+                        OutlinedTextField(
+                            value = newFolderNameDraft,
+                            onValueChange = { newFolderNameDraft = it },
+                            label = { Text("Folder name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_folder_input"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = { showCreateFolderDialog = false }) {
+                                Text("Cancel")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    onCreateFolder(isRemoteTab, currentList.relativePath, newFolderNameDraft.trim())
+                                    newFolderNameDraft = ""
+                                    showCreateFolderDialog = false
+                                },
+                                enabled = newFolderNameDraft.isNotBlank(),
+                                modifier = Modifier.testTag("confirm_create_folder_button"),
+                            ) {
+                                Text("Create")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1757,6 +1906,7 @@ fun AppManagementActionScreen(
     onOpenViewer: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val remoteColors = LocalRemoteColors.current
     var query by remember { mutableStateOf("") }
     LaunchedEffect(isRemoteConnected) {
         onRefreshApps()
@@ -1775,7 +1925,7 @@ fun AppManagementActionScreen(
         onBack = onBack,
         trailingAction = {
             IconButton(onClick = onRefreshApps) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Refresh apps", tint = RemoteCyanGlow)
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh apps", tint = remoteColors.cyanGlow)
             }
         },
     ) {
@@ -1818,11 +1968,11 @@ fun AppManagementActionScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.Apps, null, tint = RemoteCyanGlow, modifier = Modifier.size(32.dp))
-                            Text("No Matching Apps Found", color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
+                            Icon(Icons.Filled.Apps, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(32.dp))
+                            Text("No Matching Apps Found", color = remoteColors.textPrimary, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Android exposes launcher-category applications declared in manifest queries.",
-                                color = RemoteTextMuted,
+                                color = remoteColors.textMuted,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -1848,19 +1998,19 @@ fun AppManagementActionScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Apps,
                                     contentDescription = null,
-                                    tint = if (app.isSystemApp) RemoteElectricBlue else RemoteCyanGlow,
+                                    tint = if (app.isSystemApp) remoteColors.electricBlue else remoteColors.cyanGlow,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = app.appName,
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = app.packageName,
-                                        color = RemoteTextMuted,
+                                        color = remoteColors.textMuted,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         maxLines = 1,
@@ -1870,17 +2020,17 @@ fun AppManagementActionScreen(
                                 if (app.dailyMinutesUsed > 0) {
                                     StatusBadge(
                                         text = "${app.dailyMinutesUsed}m",
-                                        textColor = RemoteCyanGlow,
-                                        containerColor = RemoteCyanGlow.copy(alpha = 0.14f),
+                                        textColor = remoteColors.cyanGlow,
+                                        containerColor = remoteColors.cyanGlow.copy(alpha = 0.14f),
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = { onLaunchApp(app.packageName) },
-                                    border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.6f)),
+                                    border = BorderStroke(1.dp, remoteColors.cyanGlow.copy(alpha = 0.6f)),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = RemoteCyanGlow, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Open", color = RemoteTextPrimary)
+                                    Text("Open", color = remoteColors.textPrimary)
                                 }
                             }
                         }
@@ -1902,6 +2052,7 @@ fun ScreenTimeActionScreen(
     onSavePolicy: (dailyLimitMinutes: Int, downtimeEnabled: Boolean, blockedPackages: Set<String>) -> Unit,
     onBack: () -> Unit,
 ) {
+    val remoteColors = LocalRemoteColors.current
     val context = LocalContext.current
 
     LaunchedEffect(isRemoteConnected) {
@@ -1935,27 +2086,27 @@ fun ScreenTimeActionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Filled.AccessTime, null, tint = RemoteOnlineGreen)
+                        Icon(Icons.Filled.AccessTime, null, tint = remoteColors.onlineGreen)
                         Text(
                             text = "Infinite Access Active",
-                            color = RemoteTextPrimary,
+                            color = remoteColors.textPrimary,
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
                     Text(
                         text = "All remote functions, screen viewing, file browsing, and app controls operate with unlimited time—no daily budgets or lockouts.",
-                        color = RemoteTextMuted,
+                        color = remoteColors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     StatusBadge(
                         text = "Unlimited · No Time Limits",
-                        textColor = RemoteOnlineGreen,
-                        containerColor = RemoteOnlineGreenContainer,
+                        textColor = remoteColors.onlineGreen,
+                        containerColor = remoteColors.onlineGreenContainer,
                         icon = Icons.Filled.CheckCircle,
                     )
                     Text(
                         text = if (hasUsageAccess) "Measured Screen Activity Today: ${totalMinutesToday}m" else "Usage Stats Optional Access",
-                        color = RemoteTextPrimary,
+                        color = remoteColors.textPrimary,
                         style = MaterialTheme.typography.labelLarge,
                         fontFamily = JetBrainsMonoFontFamily,
                     )
@@ -1969,9 +2120,9 @@ fun ScreenTimeActionScreen(
                                     )
                                 }
                             },
-                            border = BorderStroke(1.dp, RemoteCyanGlow),
+                            border = BorderStroke(1.dp, remoteColors.cyanGlow),
                         ) {
-                            Text("Optional: View Usage Stats in Settings", color = RemoteCyanGlow)
+                            Text("Optional: View Usage Stats in Settings", color = remoteColors.cyanGlow)
                         }
                     }
                 }
@@ -1980,7 +2131,7 @@ fun ScreenTimeActionScreen(
             if (apps.isNotEmpty()) {
                 Text(
                     text = "App Activity Overview (${apps.size} apps · Unrestricted)",
-                    color = RemoteTextPrimary,
+                    color = remoteColors.textPrimary,
                     style = MaterialTheme.typography.titleSmall,
                 )
                 LazyColumn(
@@ -1999,19 +2150,19 @@ fun ScreenTimeActionScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Filled.Apps, null, tint = RemoteCyanGlow, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Filled.Apps, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(20.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(app.appName, color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
+                                    Text(app.appName, color = remoteColors.textPrimary, style = MaterialTheme.typography.titleSmall)
                                     Text(
                                         text = if (app.dailyMinutesUsed > 0) "Used today: ${app.dailyMinutesUsed} min" else app.packageName,
-                                        color = RemoteTextMuted,
+                                        color = remoteColors.textMuted,
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }
                                 StatusBadge(
                                     text = "Unlimited",
-                                    textColor = RemoteOnlineGreen,
-                                    containerColor = RemoteOnlineGreenContainer,
+                                    textColor = remoteColors.onlineGreen,
+                                    containerColor = remoteColors.onlineGreenContainer,
                                 )
                             }
                         }
@@ -2037,9 +2188,11 @@ fun DeviceSettingsActionScreen(
     onSetDefaultTouchMode: (TouchControlMode) -> Unit,
     onSendSystemAction: (SystemActionType) -> Unit,
     onClearConnectionHistory: () -> Unit,
+    onSetTheme: (ThemePreference) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
+    val remoteColors = LocalRemoteColors.current
     var nameDraft by remember(preferences.deviceName) { mutableStateOf(preferences.deviceName) }
 
     ActionSubScreenScaffold(
@@ -2065,7 +2218,7 @@ fun DeviceSettingsActionScreen(
                         ) {
                             Text(
                                 text = "Quick Actions on $connectedPeerName",
-                                color = RemoteTextPrimary,
+                                color = remoteColors.textPrimary,
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             FlowRow(
@@ -2075,12 +2228,12 @@ fun DeviceSettingsActionScreen(
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.HOME) }) {
                                     Icon(Icons.Filled.Home, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Home", color = RemoteTextPrimary)
+                                    Text("Home", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.NOTIFICATIONS) }) {
                                     Icon(Icons.Filled.Notifications, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Notifications", color = RemoteTextPrimary)
+                                    Text("Notifications", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(
                                     onClick = { onSendSystemAction(SystemActionType.WAKE_SCREEN) },
@@ -2088,22 +2241,22 @@ fun DeviceSettingsActionScreen(
                                 ) {
                                     Icon(Icons.Filled.WbSunny, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Screen On", color = RemoteTextPrimary)
+                                    Text("Screen On", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.LOCK_SCREEN) }) {
                                     Icon(Icons.Filled.Lock, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Lock Screen", color = RemoteTextPrimary)
+                                    Text("Lock Screen", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.POWER_DIALOG) }) {
                                     Icon(Icons.Filled.PowerSettingsNew, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Power Menu", color = RemoteTextPrimary)
+                                    Text("Power Menu", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.VOLUME_UP) }) {
                                     Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Vol +", color = RemoteTextPrimary)
+                                    Text("Vol +", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(
                                     onClick = { onSendSystemAction(SystemActionType.VOLUME_MUTE) },
@@ -2111,12 +2264,12 @@ fun DeviceSettingsActionScreen(
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.VolumeOff, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Mute", color = RemoteTextPrimary)
+                                    Text("Mute", color = remoteColors.textPrimary)
                                 }
                                 OutlinedButton(onClick = { onSendSystemAction(SystemActionType.VOLUME_DOWN) }) {
                                     Icon(Icons.AutoMirrored.Filled.VolumeDown, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Vol -", color = RemoteTextPrimary)
+                                    Text("Vol -", color = remoteColors.textPrimary)
                                 }
                             }
                         }
@@ -2136,10 +2289,10 @@ fun DeviceSettingsActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-Connect Same Wi-Fi & Hotspot", color = RemoteTextPrimary, style = MaterialTheme.typography.titleSmall)
+                                Text("Auto-Connect Same Wi-Fi & Hotspot", color = remoteColors.textPrimary, style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     text = "Automatically start Host on Advanced login and connect any WiFiLink device on the same Wi-Fi or mobile hotspot without manual pairing.",
-                                    color = RemoteTextMuted,
+                                    color = remoteColors.textMuted,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -2165,7 +2318,7 @@ fun DeviceSettingsActionScreen(
                                 onClick = { onSetDeviceName(nameDraft) },
                                 enabled = nameDraft.isNotBlank() && nameDraft != preferences.deviceName,
                             ) {
-                                Text("Save", color = RemoteCyanGlow)
+                                Text("Save", color = remoteColors.cyanGlow)
                             }
                         }
 
@@ -2174,15 +2327,15 @@ fun DeviceSettingsActionScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Session Access Window", color = RemoteTextMuted, style = MaterialTheme.typography.labelMedium)
+                            Text("Session Access Window", color = remoteColors.textMuted, style = MaterialTheme.typography.labelMedium)
                             StatusBadge(
                                 text = "Infinite (Until Revoked)",
-                                textColor = RemoteOnlineGreen,
-                                containerColor = RemoteOnlineGreenContainer,
+                                textColor = remoteColors.onlineGreen,
+                                containerColor = remoteColors.onlineGreenContainer,
                             )
                         }
 
-                        Text("Video Quality & Bitrate", color = RemoteTextMuted, style = MaterialTheme.typography.labelMedium)
+                        Text("Video Quality & Bitrate", color = remoteColors.textMuted, style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StreamQualityPreset.entries.forEach { q ->
                                 FilterChip(
@@ -2193,7 +2346,7 @@ fun DeviceSettingsActionScreen(
                             }
                         }
 
-                        Text("Default Touch Mode", color = RemoteTextMuted, style = MaterialTheme.typography.labelMedium)
+                        Text("Default Touch Mode", color = remoteColors.textMuted, style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TouchControlMode.entries.forEach { m ->
                                 FilterChip(
@@ -2204,11 +2357,23 @@ fun DeviceSettingsActionScreen(
                             }
                         }
 
+                        Text("Appearance", color = remoteColors.textMuted, style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemePreference.entries.forEach { theme ->
+                                FilterChip(
+                                    selected = preferences.themePreference == theme,
+                                    onClick = { onSetTheme(theme) },
+                                    label = { Text(theme.label) },
+                                    modifier = Modifier.testTag("settings_theme_${theme.name}"),
+                                )
+                            }
+                        }
+
                         Text(
                             text = "ECDSA P-256 Fingerprint: $localFingerprint",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                         )
                     }
                 }
@@ -2229,8 +2394,8 @@ fun DeviceSettingsActionScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.History, null, tint = RemoteCyanGlow)
-                                Text("Connection History (${connectionHistory.size})", color = RemoteTextPrimary, style = MaterialTheme.typography.titleMedium)
+                                Icon(Icons.Filled.History, null, tint = remoteColors.cyanGlow)
+                                Text("Connection History (${connectionHistory.size})", color = remoteColors.textPrimary, style = MaterialTheme.typography.titleMedium)
                             }
                             if (connectionHistory.isNotEmpty()) {
                                 TextButton(onClick = onClearConnectionHistory) {
@@ -2241,7 +2406,7 @@ fun DeviceSettingsActionScreen(
                         if (connectionHistory.isEmpty()) {
                             Text(
                                 text = "Completed LAN remote sessions will appear here for security auditing.",
-                                color = RemoteTextMuted,
+                                color = remoteColors.textMuted,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         } else {
@@ -2253,16 +2418,16 @@ fun DeviceSettingsActionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(platformIcon(plat), null, tint = RemoteElectricBlue, modifier = Modifier.size(18.dp))
+                                    Icon(platformIcon(plat), null, tint = remoteColors.electricBlue, modifier = Modifier.size(18.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(event.peerName, color = RemoteTextPrimary, style = MaterialTheme.typography.labelLarge)
+                                        Text(event.peerName, color = remoteColors.textPrimary, style = MaterialTheme.typography.labelLarge)
                                         Text(
                                             text = "${event.sessionRole} · ${event.host}:${event.port} · ${fmt.format(Date(event.startedAtMs))}",
-                                            color = RemoteTextMuted,
+                                            color = remoteColors.textMuted,
                                             style = MaterialTheme.typography.labelSmall,
                                         )
                                     }
-                                    Text(event.outcome, color = RemoteTextMuted, style = MaterialTheme.typography.labelSmall)
+                                    Text(event.outcome, color = remoteColors.textMuted, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -2277,11 +2442,11 @@ fun DeviceSettingsActionScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        Icon(Icons.Filled.Shield, null, tint = RemoteCyanGlow)
+                        Icon(Icons.Filled.Shield, null, tint = remoteColors.cyanGlow)
                         Text(
                             text = "Android Security Compliance: MediaProjection requires active Host consent per capture session. Cross-app remote touch requires explicit Accessibility service activation on the target device.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                         )
                     }
                 }
@@ -2311,6 +2476,7 @@ fun RealTimeAudioActionScreen(
     onPermissionUpdated: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val remoteColors = LocalRemoteColors.current
     val animatedLevel by animateFloatAsState(
         targetValue = audioState.liveLevel.coerceIn(0f, 1f),
         label = "realtime_audio_level",
@@ -2335,7 +2501,7 @@ fun RealTimeAudioActionScreen(
         onBack = onBack,
         trailingAction = {
             IconButton(onClick = onRefreshRecordings) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Refresh recordings", tint = RemoteCyanGlow)
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh recordings", tint = remoteColors.cyanGlow)
             }
         },
     ) {
@@ -2357,10 +2523,10 @@ fun RealTimeAudioActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = RemoteCyanGlow)
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = remoteColors.cyanGlow)
                             Text(
                                 text = "Device Audio Controls",
-                                color = RemoteTextPrimary,
+                                color = remoteColors.textPrimary,
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             )
                         }
@@ -2370,7 +2536,7 @@ fun RealTimeAudioActionScreen(
                             } else {
                                 "Connect to a device to adjust its media volume and mute state."
                             },
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Row(
@@ -2380,38 +2546,38 @@ fun RealTimeAudioActionScreen(
                             OutlinedButton(
                                 onClick = { onSendSystemAction(SystemActionType.VOLUME_DOWN) },
                                 enabled = isRemoteConnected,
-                                border = BorderStroke(1.dp, RemoteGlassStroke),
+                                border = BorderStroke(1.dp, remoteColors.glassStroke),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("audio_ctrl_vol_down"),
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.VolumeDown, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Vol -", color = RemoteTextPrimary)
+                                Text("Vol -", color = remoteColors.textPrimary)
                             }
                             OutlinedButton(
                                 onClick = { onSendSystemAction(SystemActionType.VOLUME_MUTE) },
                                 enabled = isRemoteConnected,
-                                border = BorderStroke(1.dp, RemoteCyanGlow.copy(alpha = 0.7f)),
+                                border = BorderStroke(1.dp, remoteColors.cyanGlow.copy(alpha = 0.7f)),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("audio_ctrl_mute"),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeOff, null, tint = RemoteCyanGlow, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.VolumeOff, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Mute", color = RemoteTextPrimary)
+                                Text("Mute", color = remoteColors.textPrimary)
                             }
                             OutlinedButton(
                                 onClick = { onSendSystemAction(SystemActionType.VOLUME_UP) },
                                 enabled = isRemoteConnected,
-                                border = BorderStroke(1.dp, RemoteGlassStroke),
+                                border = BorderStroke(1.dp, remoteColors.glassStroke),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("audio_ctrl_vol_up"),
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Vol +", color = RemoteTextPrimary)
+                                Text("Vol +", color = remoteColors.textPrimary)
                             }
                         }
                     }
@@ -2422,7 +2588,7 @@ fun RealTimeAudioActionScreen(
             item {
                 GlassNavyCard(
                     borderBrush = Brush.linearGradient(
-                        listOf(RemoteCyanGlow.copy(alpha = 0.65f), RemotePurpleAccent.copy(alpha = 0.55f)),
+                        listOf(remoteColors.cyanGlow.copy(alpha = 0.65f), remoteColors.purpleAccent.copy(alpha = 0.55f)),
                     ),
                 ) {
                     Column(
@@ -2438,10 +2604,10 @@ fun RealTimeAudioActionScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.GraphicEq, null, tint = RemoteCyanGlow)
+                                Icon(Icons.Filled.GraphicEq, null, tint = remoteColors.cyanGlow)
                                 Text(
                                     text = "Real-Time Audio Stream",
-                                    color = RemoteTextPrimary,
+                                    color = remoteColors.textPrimary,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 )
                             }
@@ -2451,12 +2617,12 @@ fun RealTimeAudioActionScreen(
                                     audioState.isListening -> "REQUESTED"
                                     else -> "IDLE"
                                 },
-                                textColor = if (audioState.hostStreaming) RemoteOnlineGreen else RemoteCyanGlow,
-                                containerColor = if (audioState.hostStreaming) RemoteOnlineGreenContainer else RemoteCyanGlow.copy(alpha = 0.14f),
+                                textColor = if (audioState.hostStreaming) remoteColors.onlineGreen else remoteColors.cyanGlow,
+                                containerColor = if (audioState.hostStreaming) remoteColors.onlineGreenContainer else remoteColors.cyanGlow.copy(alpha = 0.14f),
                             )
                         }
 
-                        Text("Audio Source on Connected Device", color = RemoteTextMuted, style = MaterialTheme.typography.labelMedium)
+                        Text("Audio Source on Connected Device", color = remoteColors.textMuted, style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AudioSourceMode.entries.forEach { src ->
                                 FilterChip(
@@ -2480,10 +2646,10 @@ fun RealTimeAudioActionScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Live Level Meter", color = RemoteTextMuted, style = MaterialTheme.typography.labelSmall)
+                                Text("Live Level Meter", color = remoteColors.textMuted, style = MaterialTheme.typography.labelSmall)
                                 Text(
                                     text = "${(animatedLevel * 100).toInt()}%",
-                                    color = RemoteCyanGlow,
+                                    color = remoteColors.cyanGlow,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                 )
@@ -2494,7 +2660,7 @@ fun RealTimeAudioActionScreen(
                                     .fillMaxWidth()
                                     .height(8.dp)
                                     .clip(CircleShape),
-                                color = if (audioState.isRecording) Color(0xFFFB7185) else RemoteCyanGlow,
+                                color = if (audioState.isRecording) LocalStatusColors.current.danger else remoteColors.cyanGlow,
                             )
                         }
 
@@ -2503,7 +2669,7 @@ fun RealTimeAudioActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Mute Playback on This Device", color = RemoteTextPrimary, style = MaterialTheme.typography.bodyMedium)
+                            Text("Mute Playback on This Device", color = remoteColors.textPrimary, style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = audioState.isControllerMuted,
                                 onCheckedChange = onToggleMuted,
@@ -2514,9 +2680,39 @@ fun RealTimeAudioActionScreen(
                         if (!audioState.statusMessage.isNullOrBlank()) {
                             Text(
                                 text = audioState.statusMessage,
-                                color = RemoteCyanGlow,
+                                color = remoteColors.cyanGlow,
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+
+                        if (audioState.source == AudioSourceMode.DEVICE_PLAYBACK &&
+                            !audioState.isListening &&
+                            !audioState.hostStreaming &&
+                            !audioState.statusMessage.isNullOrBlank()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSelectSource(AudioSourceMode.MICROPHONE)
+                                    onToggleRealtimeAudio(true)
+                                },
+                                enabled = isRemoteConnected,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("audio_fallback_mic_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Switch to Host Mic",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
 
                         Button(
@@ -2550,8 +2746,8 @@ fun RealTimeAudioActionScreen(
                 GlassNavyCard(
                     borderBrush = Brush.linearGradient(
                         listOf(
-                            if (audioState.isRecording) Color(0xFFFB7185) else RemotePurpleAccent.copy(alpha = 0.6f),
-                            RemoteElectricBlue.copy(alpha = 0.5f),
+                            if (audioState.isRecording) LocalStatusColors.current.danger else remoteColors.purpleAccent.copy(alpha = 0.6f),
+                            remoteColors.electricBlue.copy(alpha = 0.5f),
                         ),
                     ),
                 ) {
@@ -2571,19 +2767,19 @@ fun RealTimeAudioActionScreen(
                                 Icon(
                                     imageVector = Icons.Filled.FiberManualRecord,
                                     contentDescription = null,
-                                    tint = if (audioState.isRecording) Color(0xFFFB7185) else RemotePurpleAccent,
+                                    tint = if (audioState.isRecording) LocalStatusColors.current.danger else remoteColors.purpleAccent,
                                 )
                                 Text(
                                     text = "Audio Record (.WAV)",
-                                    color = RemoteTextPrimary,
+                                    color = remoteColors.textPrimary,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 )
                             }
                             if (audioState.isRecording) {
                                 StatusBadge(
                                     text = "REC $timeLabel",
-                                    textColor = Color(0xFFFB7185),
-                                    containerColor = Color(0x33FB7185),
+                                    textColor = LocalStatusColors.current.danger,
+                                    containerColor = LocalStatusColors.current.dangerContainer,
                                 )
                             }
                         }
@@ -2594,14 +2790,14 @@ fun RealTimeAudioActionScreen(
                             } else {
                                 "Capture a quick local WAV audio note using this device's microphone or connect to record remote audio."
                             },
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
 
                         if (audioState.isRecording) {
                             Text(
                                 text = "${audioState.recordingFileName ?: "Recording.wav"} · ${audioState.recordingBytes / 1024} KB",
-                                color = Color(0xFFFB7185),
+                                color = LocalStatusColors.current.danger,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = JetBrainsMonoFontFamily,
                             )
@@ -2624,7 +2820,7 @@ fun RealTimeAudioActionScreen(
                             Icon(
                                 imageVector = if (audioState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
                                 contentDescription = null,
-                                tint = if (audioState.isRecording) Color.White else Color(0xFFFB7185),
+                                tint = if (audioState.isRecording) Color.White else LocalStatusColors.current.danger,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -2641,7 +2837,7 @@ fun RealTimeAudioActionScreen(
             item {
                 Text(
                     text = "Saved Audio Recordings (${recordings.size})",
-                    color = RemoteTextPrimary,
+                    color = remoteColors.textPrimary,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 )
             }
@@ -2656,10 +2852,10 @@ fun RealTimeAudioActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(Icons.Filled.AudioFile, null, tint = RemoteCyanGlow, modifier = Modifier.size(28.dp))
+                            Icon(Icons.Filled.AudioFile, null, tint = remoteColors.cyanGlow, modifier = Modifier.size(28.dp))
                             Text(
                                 text = "No audio recordings yet. Tap Start Audio Record above to capture live remote or local audio.",
-                                color = RemoteTextMuted,
+                                color = remoteColors.textMuted,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -2678,18 +2874,18 @@ fun RealTimeAudioActionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Filled.AudioFile, null, tint = RemotePurpleAccent)
+                            Icon(Icons.Filled.AudioFile, null, tint = remoteColors.purpleAccent)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = rec.name,
-                                    color = RemoteTextPrimary,
+                                    color = remoteColors.textPrimary,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "$durLabel · ${rec.sizeBytes / 1024} KB",
-                                    color = RemoteTextMuted,
+                                    color = remoteColors.textMuted,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                 )
@@ -2698,7 +2894,7 @@ fun RealTimeAudioActionScreen(
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                                     contentDescription = if (isPlaying) "Stop playback" else "Play recording",
-                                    tint = if (isPlaying) Color(0xFFFB7185) else RemoteOnlineGreen,
+                                    tint = if (isPlaying) LocalStatusColors.current.danger else remoteColors.onlineGreen,
                                 )
                             }
                             if (isRemoteConnected) {
@@ -2706,7 +2902,7 @@ fun RealTimeAudioActionScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
                                         contentDescription = "Send recording to $targetName",
-                                        tint = RemoteCyanGlow,
+                                        tint = remoteColors.cyanGlow,
                                     )
                                 }
                             }
@@ -2714,7 +2910,7 @@ fun RealTimeAudioActionScreen(
                                 Icon(
                                     imageVector = Icons.Filled.DeleteOutline,
                                     contentDescription = "Delete recording",
-                                    tint = RemoteTextMuted,
+                                    tint = remoteColors.textMuted,
                                 )
                             }
                         }

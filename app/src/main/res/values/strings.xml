@@ -11,4 +11,6 @@
     <string name="local_account_disclosure">Accounts are stored strictly on this device with PBKDF2-HMAC-SHA256 password hashing and Android Keystore session encryption.</string>
     <string name="device_admin_label">WiFiLink Device Management</string>
     <string name="device_admin_description">Allows provisioned managed devices to auto-grant required WiFiLink runtime permissions and stay active in the background.</string>
+    <string name="notification_channel_parental_name">Parental Control &amp; Remote Alerts</string>
+    <string name="notification_channel_parental_desc">Notifies when an authorized Parent Controller connects or triggers remote safety actions.</string>
 </resources>

@@ -22,8 +22,22 @@ class HostAudioStreamer(
     companion object {
         const val SAMPLE_RATE_HZ = 24_000
         const val CHANNELS = 1
-        private const val CHUNK_BYTES = 1920 // 40ms @ 24kHz 16-bit mono
+        private const val FRAME_DURATION_MS = 40
     }
+
+    private data class CaptureCandidate(
+        val sampleRateHz: Int,
+        val channelMask: Int,
+        val channels: Int,
+    )
+
+    @Volatile
+    var activeSampleRateHz: Int = SAMPLE_RATE_HZ
+        private set
+
+    @Volatile
+    var activeChannels: Int = CHANNELS
+        private set
 
     @Volatile
     private var running = false
@@ -51,55 +65,124 @@ class HostAudioStreamer(
                 return "Device audio capture requires Android 10 or newer. Switch source to Microphone."
             }
             if (mediaProjection == null) {
-                return "Start Screen Share on Host for Device Audio capture, or switch source to Microphone."
+                return "Grant Screen Share on Host to capture Device Audio, or switch source to Microphone."
             }
         }
 
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE_HZ)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-            .build()
+        val nativeRate = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.getProperty(android.media.AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+        }.getOrNull()?.takeIf { it in 8_000..96_000 }
 
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(CHUNK_BYTES * 4)
+        val candidates = if (sourceMode == AudioSourceMode.DEVICE_PLAYBACK) {
+            buildList {
+                if (nativeRate != null) {
+                    add(CaptureCandidate(nativeRate, AudioFormat.CHANNEL_IN_STEREO, 2))
+                }
+                add(CaptureCandidate(48_000, AudioFormat.CHANNEL_IN_STEREO, 2))
+                add(CaptureCandidate(44_100, AudioFormat.CHANNEL_IN_STEREO, 2))
+                add(CaptureCandidate(48_000, AudioFormat.CHANNEL_IN_MONO, 1))
+                add(CaptureCandidate(44_100, AudioFormat.CHANNEL_IN_MONO, 1))
+                add(CaptureCandidate(24_000, AudioFormat.CHANNEL_IN_MONO, 1))
+                add(CaptureCandidate(16_000, AudioFormat.CHANNEL_IN_MONO, 1))
+            }.distinct()
+        } else {
+            listOf(
+                CaptureCandidate(24_000, AudioFormat.CHANNEL_IN_MONO, 1),
+                CaptureCandidate(48_000, AudioFormat.CHANNEL_IN_MONO, 1),
+                CaptureCandidate(44_100, AudioFormat.CHANNEL_IN_MONO, 1),
+                CaptureCandidate(16_000, AudioFormat.CHANNEL_IN_MONO, 1),
+            )
+        }
 
-        val record = runCatching {
-            if (sourceMode == AudioSourceMode.DEVICE_PLAYBACK &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                mediaProjection != null
-            ) {
-                val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build()
-                AudioRecord.Builder()
-                    .setAudioPlaybackCaptureConfig(playbackConfig)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(minBuf)
-                    .build()
+        var selectedRecord: AudioRecord? = null
+        var selectedCandidate: CaptureCandidate? = null
+        var selectedChunkBytes = 1920
+
+        for (candidate in candidates) {
+            val bytesPerSampleFrame = candidate.channels * 2
+            val rawChunkBytes = (candidate.sampleRateHz * bytesPerSampleFrame * FRAME_DURATION_MS) / 1000
+            val chunkBytes = ((rawChunkBytes + bytesPerSampleFrame - 1) / bytesPerSampleFrame) * bytesPerSampleFrame
+            val minBuf = AudioRecord.getMinBufferSize(
+                candidate.sampleRateHz,
+                candidate.channelMask,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) continue
+
+            val bufferSize = minBuf.coerceAtLeast(chunkBytes * 4)
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(candidate.sampleRateHz)
+                .setChannelMask(candidate.channelMask)
+                .build()
+
+            val attempt = runCatching {
+                if (sourceMode == AudioSourceMode.DEVICE_PLAYBACK &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    mediaProjection != null
+                ) {
+                    val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                        .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                        .addMatchingUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .addMatchingUsage(AudioAttributes.USAGE_ALARM)
+                        .build()
+                    AudioRecord.Builder()
+                        .setAudioPlaybackCaptureConfig(playbackConfig)
+                        .setAudioFormat(format)
+                        .setBufferSizeInBytes(bufferSize)
+                        .build()
+                } else {
+                    createMicrophoneRecord(format, bufferSize)
+                }
+            }.getOrNull()
+
+            if (attempt != null && attempt.state == AudioRecord.STATE_INITIALIZED) {
+                selectedRecord = attempt
+                selectedCandidate = candidate
+                selectedChunkBytes = chunkBytes.coerceAtLeast(640)
+                break
             } else {
-                createMicrophoneRecord(format, minBuf)
+                runCatching { attempt?.release() }
             }
-        }.getOrNull()
-
-        if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { record?.release() }
-            return "Unable to open audio capture for ${sourceMode.label} on Host."
         }
 
+        val record = selectedRecord
+        val candidate = selectedCandidate
+        if (record == null || candidate == null) {
+            return if (sourceMode == AudioSourceMode.DEVICE_PLAYBACK) {
+                "Device Audio capture unavailable on this device/app (system or DRM restriction). Try Microphone."
+            } else {
+                "Unable to open Microphone capture on Host."
+            }
+        }
+
+        activeSampleRateHz = candidate.sampleRateHz
+        activeChannels = candidate.channels
         audioRecord = record
         running = true
 
         captureThread = Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
-            val buffer = ByteArray(CHUNK_BYTES)
+            val buffer = ByteArray(selectedChunkBytes)
             try {
                 record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    runCatching { Thread.sleep(25L) }
+                    if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        running = false
+                        onStreamError(
+                            if (sourceMode == AudioSourceMode.DEVICE_PLAYBACK) {
+                                "Device Audio could not start (blocked by call or protected playback)."
+                            } else {
+                                "Microphone capture is busy or blocked on Host."
+                            },
+                        )
+                        return@Thread
+                    }
+                }
                 while (running) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0) {
@@ -107,8 +190,8 @@ class HostAudioStreamer(
                         onAudioFrame(
                             AudioFramePacket(
                                 ptsUs = System.nanoTime() / 1000L,
-                                sampleRateHz = SAMPLE_RATE_HZ,
-                                channels = CHANNELS,
+                                sampleRateHz = candidate.sampleRateHz,
+                                channels = candidate.channels,
                                 data = copy,
                             ),
                         )
@@ -138,21 +221,21 @@ class HostAudioStreamer(
 
     @SuppressLint("MissingPermission")
     private fun createMicrophoneRecord(format: AudioFormat, bufferSize: Int): AudioRecord? {
-        val voiceAttempt = runCatching {
+        val micAttempt = runCatching {
             AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(bufferSize)
                 .build()
         }.getOrNull()
-        if (voiceAttempt != null && voiceAttempt.state == AudioRecord.STATE_INITIALIZED) {
-            return voiceAttempt
+        if (micAttempt != null && micAttempt.state == AudioRecord.STATE_INITIALIZED) {
+            return micAttempt
         }
-        runCatching { voiceAttempt?.release() }
+        runCatching { micAttempt?.release() }
 
         return runCatching {
             AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(bufferSize)
                 .build()

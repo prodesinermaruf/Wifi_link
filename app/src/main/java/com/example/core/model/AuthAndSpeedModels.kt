@@ -11,12 +11,20 @@ data class AuthenticatedUser(
     val role: AccountRole,
     val createdAtMs: Long,
     val isLocalOnly: Boolean = true,
+    val firebaseUid: String? = null,
+    val email: String? = null,
+    val mobileNumber: String? = null,
+    val isGoogleLinked: Boolean = false,
+    val isSuperAdmin: Boolean = false,
 ) {
     val canAccessSpeedHistory: Boolean
         get() = role == AccountRole.NORMAL || role == AccountRole.ADVANCED
 
     val canAccessRemoteControl: Boolean
         get() = role == AccountRole.ADVANCED
+
+    val canAccessSuperAdmin: Boolean
+        get() = role == AccountRole.ADVANCED && isSuperAdmin
 }
 
 enum class SpeedTestPhase(val label: String) {

@@ -36,29 +36,24 @@ interface PermissionSystemInspector {
 class AndroidPermissionSystemInspector(
     private val context: Context,
 ) : PermissionSystemInspector {
+    private fun safeCheckPermission(permission: String): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
     override fun isGranted(kind: WiFiLinkPermissionKind): Boolean {
         return when (kind) {
             WiFiLinkPermissionKind.NOTIFICATIONS -> {
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) == PackageManager.PERMISSION_GRANTED
+                    safeCheckPermission(Manifest.permission.POST_NOTIFICATIONS)
             }
             WiFiLinkPermissionKind.CAMERA -> {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.CAMERA,
-                ) == PackageManager.PERMISSION_GRANTED
+                safeCheckPermission(Manifest.permission.CAMERA)
             }
             WiFiLinkPermissionKind.ACCESSIBILITY -> {
                 AccessibilityBridge.isServiceEnabled.value || isAccessibilityEnabledInSettings()
             }
             WiFiLinkPermissionKind.MICROPHONE -> {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
+                safeCheckPermission(Manifest.permission.RECORD_AUDIO)
             }
             WiFiLinkPermissionKind.USAGE_STATS -> {
                 hasUsageStatsPermission()

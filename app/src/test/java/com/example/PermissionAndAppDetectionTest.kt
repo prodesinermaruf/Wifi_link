@@ -155,7 +155,7 @@ class PermissionAndAppDetectionTest {
         inspector.map[WiFiLinkPermissionKind.DEVICE_ADMIN] = true
         assertFalse(monitor.recheckPermissions().allRequiredPermissionsGranted)
 
-        // Granting all 7 persistent permissions (including DEVICE_ADMIN & ALL_FILES_ACCESS) unlocks app even with Screen Capture OFF
+        // Granting all 7 persistent permissions (including DEVICE_ADMIN & ALL_FILES_ACCESS, without any battery permission) unlocks app even with Screen Capture OFF
         inspector.map[WiFiLinkPermissionKind.ALL_FILES_ACCESS] = true
         val withoutScreenCapture = monitor.recheckPermissions()
         assertTrue(withoutScreenCapture.allRequiredPermissionsGranted)
@@ -1001,5 +1001,100 @@ class PermissionAndAppDetectionTest {
             grantedSummary.stateFor(WiFiLinkPermissionKind.DEVICE_ADMIN)?.status,
         )
         assertTrue(com.example.ui.components.isDeviceAdminActive(context))
+    }
+
+    @Test
+    fun `zero-permission background keepalive job and background online requirements work without battery permission`() = runBlocking {
+        // Confirm battery optimization permission is not part of WiFiLinkPermissionKind or requested manifest permissions
+        assertTrue(WiFiLinkPermissionKind.entries.none { it.name.contains("BATTERY", ignoreCase = true) })
+        @Suppress("DEPRECATION")
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS,
+        )
+        val requestedPerms = pkgInfo.requestedPermissions?.toList().orEmpty()
+        assertFalse(android.Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in requestedPerms)
+
+        // Confirm JobScheduler keepalive & immediate recovery schedule cleanly without battery optimization permission
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler
+        assertTrue(com.example.host.BackgroundKeepaliveJobService.ensurePeriodicScheduled(context))
+        assertTrue(com.example.host.BackgroundKeepaliveJobService.scheduleImmediateRecovery(context))
+        val pendingIds = scheduler.allPendingJobs.map { it.id }.toSet()
+        assertTrue(com.example.host.BackgroundKeepaliveJobService.JOB_PERIODIC_KEEPALIVE in pendingIds)
+        assertTrue(com.example.host.BackgroundKeepaliveJobService.JOB_IMMEDIATE_RECOVERY in pendingIds)
+
+        val app = context.applicationContext as WiFiLinkApplication
+        val netCellularOnly = com.example.core.model.NetworkReadiness(
+            isWifiOrLanConnected = false,
+            networkLabel = "Cellular",
+            localIpAddress = null,
+        )
+        val diagCellularOnline = com.example.core.model.NetworkDiagnosticsInfo(
+            isInternetAvailable = true,
+            isWifiOrLanConnected = false,
+            transportLabel = "Cellular Internet",
+        )
+        val diagOffline = com.example.core.model.NetworkDiagnosticsInfo(
+            isInternetAvailable = false,
+            isWifiOrLanConnected = false,
+            transportLabel = "Offline",
+        )
+        val prefsAuto = com.example.core.data.AppPreferences(
+            deviceName = "BgOnlineHost",
+            autoStartHostOnAdvancedLogin = true,
+        )
+
+        assertTrue(
+            app.container.hasBackgroundOnlineRequirements(
+                net = netCellularOnly,
+                diag = diagCellularOnline,
+                hasFirebaseUser = true,
+                prefs = prefsAuto,
+            ),
+        )
+        assertFalse(
+            app.container.hasBackgroundOnlineRequirements(
+                net = netCellularOnly,
+                diag = diagOffline,
+                hasFirebaseUser = true,
+                prefs = prefsAuto,
+            ),
+        )
+        assertFalse(
+            app.container.hasBackgroundOnlineRequirements(
+                net = netCellularOnly,
+                diag = diagCellularOnline,
+                hasFirebaseUser = false,
+                prefs = prefsAuto,
+            ),
+        )
+
+        // Manual emergency pause blocks auto-restart until cleared
+        app.container.markHostStopped()
+        assertTrue(app.container.isHostManuallyPaused())
+        assertFalse(
+            app.container.hasBackgroundOnlineRequirements(
+                net = netCellularOnly,
+                diag = diagCellularOnline,
+                hasFirebaseUser = true,
+                prefs = prefsAuto,
+            ),
+        )
+        app.container.setHostDiscoverable(enable = true, prefsOverride = prefsAuto)
+        assertFalse(app.container.isHostManuallyPaused())
+    }
+
+    @Test
+    fun `boot completed receiver wakes background container on boot, unlock, and package replace`() {
+        val receiver = com.example.host.BootCompletedReceiver()
+        listOf(
+            android.content.Intent.ACTION_BOOT_COMPLETED,
+            android.content.Intent.ACTION_USER_UNLOCKED,
+            android.content.Intent.ACTION_MY_PACKAGE_REPLACED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            "com.example.ignored.ACTION",
+        ).forEach { action ->
+            receiver.onReceive(context, android.content.Intent(action))
+        }
     }
 }

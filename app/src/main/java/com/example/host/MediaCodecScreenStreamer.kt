@@ -24,6 +24,7 @@ class MediaCodecScreenStreamer(
     private val onEncodedFrame: (VideoFramePacket) -> Unit,
     private val onStreamDimensionsChanged: (Int, Int, Int) -> Unit,
     private val onProjectionStopped: () -> Unit,
+    private val registerProjectionCallback: Boolean = true,
 ) {
     private val running = AtomicBoolean(false)
     private var encoder: MediaCodec? = null
@@ -50,10 +51,14 @@ class MediaCodecScreenStreamer(
         }
 
         override fun onCapturedContentResize(width: Int, height: Int) {
-            val scaled = scaleKeepingAspect(width, height, maxDimension = 1280)
-            if (scaled.first != streamWidth || scaled.second != streamHeight) {
-                reconfigureDimensions(scaled.first, scaled.second)
-            }
+            handleCapturedContentResize(width, height)
+        }
+    }
+
+    fun handleCapturedContentResize(width: Int, height: Int) {
+        val scaled = scaleKeepingAspect(width, height, maxDimension = 1280)
+        if (scaled.first != streamWidth || scaled.second != streamHeight) {
+            reconfigureDimensions(scaled.first, scaled.second)
         }
     }
 
@@ -63,8 +68,10 @@ class MediaCodecScreenStreamer(
         handlerThread = thread
         handler = Handler(thread.looper)
 
-        // Register callback before createVirtualDisplay (required on Android 14+)
-        mediaProjection.registerCallback(projectionCallback, handler)
+        if (registerProjectionCallback) {
+            // Register callback before createVirtualDisplay (required on Android 14+)
+            mediaProjection.registerCallback(projectionCallback, handler)
+        }
         startEncoderAndDisplay()
     }
 
@@ -211,7 +218,9 @@ class MediaCodecScreenStreamer(
         cachedCodecConfig = null
         cachedKeyFrame = null
         stopEncoderAndDisplayOnly()
-        runCatching { mediaProjection.unregisterCallback(projectionCallback) }
+        if (registerProjectionCallback) {
+            runCatching { mediaProjection.unregisterCallback(projectionCallback) }
+        }
         runCatching { handlerThread?.quitSafely() }
         handlerThread = null
         handler = null

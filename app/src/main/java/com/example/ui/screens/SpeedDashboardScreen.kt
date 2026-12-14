@@ -87,10 +87,8 @@ import com.example.ui.components.StatusBadge
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalRemoteColors
 import com.example.ui.theme.LocalStatusColors
-import com.example.ui.theme.RemoteCyanGlow
-import com.example.ui.theme.RemoteElectricBlue
-import com.example.ui.theme.RemotePurpleAccent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -364,23 +362,36 @@ private fun SpeedometerHeroCard(
         label = "numeric_mbps",
     )
 
-    val pulseTransition = rememberInfiniteTransition(label = "gauge_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.75f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse_alpha",
-    )
+    val pulseAlpha = if (speedState.isRunning) {
+        val pulseTransition = rememberInfiniteTransition(label = "gauge_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.75f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulse_alpha",
+        ).value
+    } else {
+        0f
+    }
 
+    val remoteColors = LocalRemoteColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = RemoteElectricBlue
-    val uploadColor = RemotePurpleAccent
+    val secondaryColor = remoteColors.electricBlue
+    val uploadColor = remoteColors.purpleAccent
+    val cyanGlow = remoteColors.cyanGlow
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
     val isUploading = speedState.phase == SpeedTestPhase.MEASURING_UPLOAD
+    val dlSweepBrush = remember(cyanGlow, secondaryColor, primaryColor) {
+        Brush.sweepGradient(listOf(cyanGlow, secondaryColor, primaryColor, cyanGlow))
+    }
+    val ulSweepBrush = remember(uploadColor, secondaryColor) {
+        Brush.sweepGradient(listOf(uploadColor, secondaryColor, uploadColor))
+    }
+    val measuredTimeFmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -443,7 +454,7 @@ private fun SpeedometerHeroCard(
                     // Active ambient halo when running
                     if (speedState.isRunning) {
                         drawArc(
-                            color = (if (isUploading) uploadColor else RemoteCyanGlow)
+                            color = (if (isUploading) uploadColor else cyanGlow)
                                 .copy(alpha = pulseAlpha * 0.22f),
                             startAngle = 135f,
                             sweepAngle = 270f,
@@ -466,9 +477,7 @@ private fun SpeedometerHeroCard(
                     )
                     if (animatedDownloadSweep > 0.002f) {
                         drawArc(
-                            brush = Brush.sweepGradient(
-                                listOf(RemoteCyanGlow, secondaryColor, primaryColor, RemoteCyanGlow),
-                            ),
+                            brush = dlSweepBrush,
                             startAngle = 135f,
                             sweepAngle = 270f * animatedDownloadSweep,
                             useCenter = false,
@@ -490,9 +499,7 @@ private fun SpeedometerHeroCard(
                     )
                     if (animatedUploadSweep > 0.002f) {
                         drawArc(
-                            brush = Brush.sweepGradient(
-                                listOf(uploadColor, RemoteElectricBlue, uploadColor),
-                            ),
+                            brush = ulSweepBrush,
                             startAngle = 135f,
                             sweepAngle = 270f * animatedUploadSweep,
                             useCenter = false,
@@ -515,7 +522,7 @@ private fun SpeedometerHeroCard(
                         center.y + (activeRadius * sin(activeAngleRad)).toFloat(),
                     )
                     if (animatedActiveNeedle > 0.005f || speedState.isRunning) {
-                        val orbColor = if (isUploading) uploadColor else RemoteCyanGlow
+                        val orbColor = if (isUploading) uploadColor else cyanGlow
                         drawCircle(
                             color = orbColor.copy(alpha = 0.35f),
                             radius = 11.dp.toPx(),
@@ -577,7 +584,7 @@ private fun SpeedometerHeroCard(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(RemoteCyanGlow),
+                            .background(cyanGlow),
                     )
                     Text(
                         text = "DL ${speedState.downloadMbps?.let { String.format(Locale.US, "%.1f", it) } ?: "--"} Mbps",
@@ -593,7 +600,7 @@ private fun SpeedometerHeroCard(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(RemotePurpleAccent),
+                            .background(uploadColor),
                     )
                     Text(
                         text = "UL ${speedState.uploadMbps?.let { String.format(Locale.US, "%.1f", it) } ?: "--"} Mbps",
@@ -638,8 +645,7 @@ private fun SpeedometerHeroCard(
             } else {
                 Text(
                     text = speedState.lastMeasuredAtMs?.let { ts ->
-                        val fmt = SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault())
-                        "Last measured ${fmt.format(Date(ts))} via ${speedState.endpointLabel}"
+                        "Last measured ${measuredTimeFmt.format(Date(ts))} via ${speedState.endpointLabel}"
                     } ?: "Tap Start Speed Test to measure live download, upload, ping & jitter.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -831,7 +837,7 @@ private fun RecentSpeedHistorySection(
 
 @Composable
 private fun SpeedHistoryRowCompact(item: SpeedTestResultEntity) {
-    val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+    val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),

@@ -13,6 +13,7 @@ import com.example.core.model.NetworkReadiness
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -20,55 +21,39 @@ class LanNetworkMonitor(private val context: Context) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    private val _readiness = MutableStateFlow(computeCurrentReadiness())
+    private val _readiness = MutableStateFlow(NetworkReadiness())
     val readiness: StateFlow<NetworkReadiness> = _readiness.asStateFlow()
 
-    private val _diagnostics = MutableStateFlow(computeDiagnostics())
+    private val _diagnostics = MutableStateFlow(NetworkDiagnosticsInfo())
     val diagnostics: StateFlow<NetworkDiagnosticsInfo> = _diagnostics.asStateFlow()
 
+    private val monitorScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+    private var debounceRefreshJob: kotlinx.coroutines.Job? = null
     private var lanRegistered = false
     private var defaultRegistered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            refresh()
-        }
-
-        override fun onLost(network: Network) {
-            refresh()
-        }
-
+        override fun onAvailable(network: Network) = scheduleDebouncedRefresh()
+        override fun onLost(network: Network) = scheduleDebouncedRefresh()
         override fun onCapabilitiesChanged(
             network: Network,
             networkCapabilities: NetworkCapabilities,
-        ) {
-            refresh()
-        }
-
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            refresh()
-        }
+        ) = scheduleDebouncedRefresh(delayMs = 250L)
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+            scheduleDebouncedRefresh()
     }
 
     private val defaultCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            refresh()
-        }
-
-        override fun onLost(network: Network) {
-            refresh()
-        }
-
+        override fun onAvailable(network: Network) = scheduleDebouncedRefresh()
+        override fun onLost(network: Network) = scheduleDebouncedRefresh()
         override fun onCapabilitiesChanged(
             network: Network,
             networkCapabilities: NetworkCapabilities,
-        ) {
-            refresh()
-        }
-
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            refresh()
-        }
+        ) = scheduleDebouncedRefresh(delayMs = 250L)
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+            scheduleDebouncedRefresh()
     }
 
     fun start() {
@@ -88,10 +73,12 @@ class LanNetworkMonitor(private val context: Context) {
                 defaultRegistered = true
             }
         }
-        refresh()
+        scheduleDebouncedRefresh(delayMs = 0L)
     }
 
     fun stop() {
+        debounceRefreshJob?.cancel()
+        debounceRefreshJob = null
         if (lanRegistered) {
             runCatching { connectivityManager.unregisterNetworkCallback(callback) }
             lanRegistered = false
@@ -102,9 +89,33 @@ class LanNetworkMonitor(private val context: Context) {
         }
     }
 
+    private fun scheduleDebouncedRefresh(delayMs: Long = 100L) {
+        debounceRefreshJob?.cancel()
+        debounceRefreshJob = monitorScope.launch {
+            if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+            refreshNow()
+        }
+    }
+
     fun refresh() {
-        _readiness.value = computeCurrentReadiness()
-        _diagnostics.value = computeDiagnostics()
+        scheduleDebouncedRefresh(delayMs = 0L)
+    }
+
+    private fun refreshNow() {
+        val activeNetwork = connectivityManager.activeNetwork
+        val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
+        val linkProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
+        val lanInterfaces = findAllLanIpv4Interfaces()
+        val isDex = isSamsungDexMode(context.resources.configuration)
+
+        val nextReadiness = computeCurrentReadiness(caps, lanInterfaces, isDex)
+        val nextDiagnostics = computeDiagnostics(caps, linkProps, lanInterfaces, isDex)
+        if (_readiness.value != nextReadiness) {
+            _readiness.value = nextReadiness
+        }
+        if (_diagnostics.value != nextDiagnostics) {
+            _diagnostics.value = nextDiagnostics
+        }
     }
 
     fun detectLocalPlatform(configuration: Configuration = context.resources.configuration): DevicePlatform {
@@ -117,19 +128,19 @@ class LanNetworkMonitor(private val context: Context) {
         }
     }
 
-    private fun computeCurrentReadiness(): NetworkReadiness {
-        val activeNetwork = connectivityManager.activeNetwork
-        val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
+    private fun computeCurrentReadiness(
+        caps: NetworkCapabilities?,
+        lanInterfaces: List<LanInterfaceInfo>,
+        isDex: Boolean,
+    ): NetworkReadiness {
         val isLanTransport = caps != null && (
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             )
-        val lanInterfaces = findAllLanIpv4Interfaces()
         val preferred = lanInterfaces.firstOrNull { it.isHotspotOrAp }
             ?: lanInterfaces.firstOrNull { it.name.startsWith("wlan") || it.name.startsWith("eth") }
             ?: lanInterfaces.firstOrNull()
-        val ip = preferred?.ipv4 ?: findLocalIpv4Address()
-        val isDex = isSamsungDexMode(context.resources.configuration)
+        val ip = preferred?.ipv4
         val label = when {
             preferred?.isHotspotOrAp == true -> "Hotspot LAN (${preferred.ipv4})"
             isLanTransport && ip != null -> if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) "Ethernet LAN ($ip)" else "Wi-Fi LAN ($ip)"
@@ -144,11 +155,12 @@ class LanNetworkMonitor(private val context: Context) {
         )
     }
 
-    private fun computeDiagnostics(): NetworkDiagnosticsInfo {
-        val activeNetwork = connectivityManager.activeNetwork
-        val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
-        val linkProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
-
+    private fun computeDiagnostics(
+        caps: NetworkCapabilities?,
+        linkProps: LinkProperties?,
+        lanInterfaces: List<LanInterfaceInfo>,
+        isDex: Boolean,
+    ): NetworkDiagnosticsInfo {
         val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val isMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
@@ -157,7 +169,9 @@ class LanNetworkMonitor(private val context: Context) {
         val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
         val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
         val isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        val hotspotInterface = findAllLanIpv4Interfaces().firstOrNull { it.isHotspotOrAp }
+        val hotspotInterface = lanInterfaces.firstOrNull { it.isHotspotOrAp }
+        val preferredLanIp = lanInterfaces.firstOrNull { it.name.startsWith("wlan") || it.name.startsWith("eth") }?.ipv4
+            ?: lanInterfaces.firstOrNull()?.ipv4
 
         val transportLabel = when {
             hotspotInterface != null && isCellular -> "Hotspot + Cellular"
@@ -176,7 +190,7 @@ class LanNetworkMonitor(private val context: Context) {
             ?.mapNotNull { it.address as? Inet4Address }
             ?.firstOrNull { !it.isLoopbackAddress }
             ?.hostAddress
-        val ip = hotspotInterface?.ipv4 ?: linkIp ?: findLocalIpv4Address()
+        val ip = hotspotInterface?.ipv4 ?: linkIp ?: preferredLanIp
         val dnsList = linkProps?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
 
         val downKbps = caps?.linkDownstreamBandwidthKbps?.takeIf { it > 0 }
@@ -193,7 +207,7 @@ class LanNetworkMonitor(private val context: Context) {
             linkDownstreamKbps = downKbps,
             linkUpstreamKbps = upKbps,
             isMetered = isMetered,
-            isDexMode = isSamsungDexMode(context.resources.configuration),
+            isDexMode = isDex,
         )
     }
 

@@ -91,15 +91,8 @@ import com.example.core.model.PermissionSetupSummary
 import com.example.core.model.WiFiLinkPermissionKind
 import com.example.host.WiFiLinkDeviceAdminReceiver
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalRemoteColors
 import com.example.ui.theme.LocalStatusColors
-import com.example.ui.theme.RemoteCyanGlow
-import com.example.ui.theme.RemoteElectricBlue
-import com.example.ui.theme.RemoteGlassStroke
-import com.example.ui.theme.RemoteNavyCard
-import com.example.ui.theme.RemoteNavyDeep
-import com.example.ui.theme.RemoteNavyMid
-import com.example.ui.theme.RemoteTextMuted
-import com.example.ui.theme.RemoteTextPrimary
 
 fun permissionIcon(kind: WiFiLinkPermissionKind): ImageVector = when (kind) {
     WiFiLinkPermissionKind.NOTIFICATIONS -> Icons.Filled.Notifications
@@ -1051,16 +1044,17 @@ fun MandatoryPermissionGateScreen(
         }
     }
 
+    val remoteColors = LocalRemoteColors.current
     Scaffold(
         modifier = modifier
             .fillMaxSize()
             .testTag("mandatory_permission_gate"),
         contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = RemoteNavyDeep,
+        containerColor = remoteColors.navyDeep,
         bottomBar = {
             Surface(
-                color = RemoteNavyCard,
-                border = BorderStroke(1.dp, RemoteGlassStroke),
+                color = remoteColors.navyCard,
+                border = BorderStroke(1.dp, remoteColors.glassStroke),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding(),
@@ -1086,8 +1080,8 @@ fun MandatoryPermissionGateScreen(
                                 triggerGrantFor(nextMissing.kind)
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = RemoteCyanGlow,
-                                contentColor = Color(0xFF031422),
+                                containerColor = remoteColors.cyanGlow,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -1111,7 +1105,7 @@ fun MandatoryPermissionGateScreen(
                     }
                     OutlinedButton(
                         onClick = onRecheckPermissions,
-                        border = BorderStroke(1.dp, RemoteGlassStroke),
+                        border = BorderStroke(1.dp, remoteColors.glassStroke),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1121,11 +1115,11 @@ fun MandatoryPermissionGateScreen(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = null,
-                            tint = RemoteCyanGlow,
+                            tint = remoteColors.cyanGlow,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Re-check All Permissions", color = RemoteTextPrimary)
+                        Text("Re-check All Permissions", color = remoteColors.textPrimary)
                     }
                 }
             }
@@ -1134,7 +1128,7 @@ fun MandatoryPermissionGateScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(RemoteNavyDeep, RemoteNavyMid, RemoteNavyDeep)))
+                .background(Brush.verticalGradient(listOf(remoteColors.navyDeep, remoteColors.navyMid, remoteColors.navyDeep)))
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -1148,7 +1142,7 @@ fun MandatoryPermissionGateScreen(
                 // Pinned Header & Progress Card (never scrolls away while granting permissions)
                 GlassNavyCard(
                     borderBrush = Brush.linearGradient(
-                        listOf(RemoteCyanGlow.copy(alpha = 0.65f), RemoteElectricBlue.copy(alpha = 0.55f)),
+                        listOf(remoteColors.cyanGlow.copy(alpha = 0.65f), remoteColors.electricBlue.copy(alpha = 0.55f)),
                     ),
                 ) {
                     Column(
@@ -1170,13 +1164,13 @@ fun MandatoryPermissionGateScreen(
                                     Text(
                                         text = "All Permissions Required",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = RemoteTextPrimary,
+                                        color = remoteColors.textPrimary,
                                         modifier = Modifier.testTag("mandatory_gate_title"),
                                     )
                                     Text(
                                         text = "Grant every required permission to unlock WiFiLink",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RemoteCyanGlow,
+                                        color = remoteColors.cyanGlow,
                                     )
                                 }
                             }
@@ -1208,15 +1202,15 @@ fun MandatoryPermissionGateScreen(
                         Text(
                             text = "Screen Capture remains OFF by default — Accessibility mirroring is used automatically.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = RemoteTextMuted,
+                            color = remoteColors.textMuted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
 
                         LinearProgressIndicator(
                             progress = { grantedCount.toFloat() / totalCount.toFloat() },
-                            color = RemoteCyanGlow,
-                            trackColor = Color(0x331E293B),
+                            color = remoteColors.cyanGlow,
+                            trackColor = remoteColors.trackBg,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
@@ -1227,7 +1221,7 @@ fun MandatoryPermissionGateScreen(
                             text = "$grantedCount of $totalCount Required Permissions Granted",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             fontFamily = JetBrainsMonoFontFamily,
-                            color = if (grantedCount == totalCount) statusColors.healthy else RemoteCyanGlow,
+                            color = if (grantedCount == totalCount) statusColors.healthy else remoteColors.cyanGlow,
                             modifier = Modifier.testTag("mandatory_gate_progress_text"),
                         )
                     }
@@ -1257,7 +1251,7 @@ fun MandatoryPermissionGateScreen(
                             Text(
                                 text = "Access revoked for: $revokedNames. Re-grant to unlock WiFiLink.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = RemoteTextPrimary,
+                                color = remoteColors.textPrimary,
                             )
                         }
                     }

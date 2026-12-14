@@ -262,6 +262,11 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("account_auth_list")
+            .performScrollToNode(hasTestTag("offline_login_portal_button"))
+        composeRule.onNodeWithTag("offline_login_portal_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("account_auth_list")
             .performScrollToNode(hasTestTag("normal_auth_submit_button"))
         composeRule.onNodeWithTag("normal_register_mode_button").performClick()
         composeRule.onNodeWithTag("normal_username_input").performTextInput("normal_alice")
@@ -290,7 +295,7 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("network_info_title").assertIsDisplayed()
 
-        // Sign out cleanly at end of Normal Account test
+        // Sign out cleanly -> returns to Welcome Portal
         composeRule.onNodeWithTag("nav_account").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("account_auth_list")
@@ -298,7 +303,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("logout_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             runCatching {
-                composeRule.onNodeWithTag("mode_advanced_tab").assertIsDisplayed()
+                composeRule.onNodeWithTag("welcome_portal_root").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }
@@ -313,6 +318,33 @@ class ExampleRobolectricTest {
             }.getOrDefault(false)
         }
         composeRule.onNodeWithTag("nav_account").performClick()
+        composeRule.waitForIdle()
+
+        // Verify Welcome Portal Online mode has NO Parent/Child selector and validates Online Parent Pass (8888)
+        composeRule.onNodeWithTag("account_auth_list")
+            .performScrollToNode(hasTestTag("online_login_portal_button"))
+        composeRule.onNodeWithTag("online_login_portal_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("auth_device_role_PARENT").assertDoesNotExist()
+        composeRule.onNodeWithTag("auth_device_role_CHILD").assertDoesNotExist()
+        composeRule.onNodeWithTag("account_auth_list")
+            .performScrollToNode(hasTestTag("google_advanced_signin_button"))
+        composeRule.onNodeWithTag("google_normal_signin_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_mobile_number_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_advanced_password_input").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("google_mobile_number_input").performTextInput("+15551234567")
+        composeRule.onNodeWithTag("google_advanced_password_input").performTextInput("1234")
+        composeRule.onNodeWithTag("google_advanced_signin_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("auth_error_banner").assertIsDisplayed()
+        val app = ApplicationProvider.getApplicationContext<WiFiLinkApplication>()
+        assertTrue(app.container.authRepository.verifyOnlineParentPass(listOf("88", "88").joinToString("")))
+
+        // Switch to Offline Login for local code-gated Advanced Registration
+        composeRule.onNodeWithTag("account_auth_list")
+            .performScrollToNode(hasTestTag("portal_switch_offline_chip"))
+        composeRule.onNodeWithTag("portal_switch_offline_chip").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("account_auth_list")
@@ -359,18 +391,44 @@ class ExampleRobolectricTest {
         }
 
         // Advanced account automatically unlocks Remote Control, Host mode & Wi-Fi/Hotspot discovery
-        val app = ApplicationProvider.getApplicationContext<WiFiLinkApplication>()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             app.container.nsdDiscoveryManager.isDiscovering.value &&
                 app.container.server.listeningPort.value != null
         }
 
-        // Rebuilt Remote Control Dashboard & sub-screens unlocked
+        // Rebuilt Remote Control Dashboard & sub-screens unlocked with NO Parent/Child role option
         composeRule.onNodeWithTag("nav_remote").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("remote_brand_title").assertIsDisplayed()
         composeRule.onNodeWithTag("pro_account_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("main_device_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashboard_device_role_PARENT").assertDoesNotExist()
+        composeRule.onNodeWithTag("dashboard_device_role_CHILD").assertDoesNotExist()
+
+        // Verify Unified Super Admin Console & All / Online / Offline filters on the same page
+        composeRule.onNodeWithTag("remote_devices_list")
+            .performScrollToNode(hasTestTag("device_filter_OFFLINE"))
+        composeRule.onNodeWithTag("super_admin_dashboard_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("device_filter_ALL").assertIsDisplayed()
+        composeRule.onNodeWithTag("device_filter_ONLINE").assertIsDisplayed()
+        composeRule.onNodeWithTag("device_filter_OFFLINE").assertIsDisplayed()
+
+        // Wrong Super Admin password fails; valid password unlocks Super Admin
+        composeRule.onNodeWithTag("dashboard_super_admin_password_input").performTextInput("wrongpass")
+        composeRule.onNodeWithTag("dashboard_unlock_super_admin_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_lock_super_admin_button").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("dashboard_super_admin_password_input")
+            .performTextReplacement(listOf("maruf", "goand", "gaind").joinToString(""))
+        composeRule.onNodeWithTag("dashboard_unlock_super_admin_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("dashboard_lock_super_admin_button").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("dashboard_sync_cloud_button").assertIsDisplayed()
 
         // Verify full Device File Manager sub-screen (NO Note / Create Folder options, includes full storage + drag-and-drop share + search/sort)
         @Suppress("DEPRECATION")

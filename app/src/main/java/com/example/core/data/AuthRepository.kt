@@ -75,6 +75,10 @@ class AuthRepository(
         return authSecurityManager.verifyActivationCode(code)
     }
 
+    fun verifyOnlineParentPass(pass: String): Boolean {
+        return authSecurityManager.verifyOnlineParentPass(pass)
+    }
+
     suspend fun registerNormal(usernameInput: String, passwordInput: String): AuthResult {
         return registerInternal(
             usernameInput = usernameInput,
@@ -130,6 +134,60 @@ class AuthRepository(
             logout()
         }
         userAccountDao.deleteByUsername(username)
+    }
+
+    suspend fun setGoogleSessionUser(
+        firebaseUid: String,
+        email: String,
+        displayName: String?,
+        mobileNumber: String?,
+        role: AccountRole,
+        isSuperAdmin: Boolean = false,
+    ): AuthenticatedUser {
+        val cleanEmail = com.example.core.firebase.FirebaseClientProvider.normalizeEmail(email) ?: email.trim().lowercase()
+        val cleanPhone = com.example.core.firebase.FirebaseClientProvider.normalizeMobileNumber(mobileNumber)
+            .takeIf { it.isNotBlank() }
+        val resolvedName = displayName?.trim()?.takeIf { it.isNotBlank() } ?: cleanEmail
+        val existing = _currentUser.value
+        val preserveSuperAdmin = existing != null &&
+            existing.firebaseUid == firebaseUid &&
+            existing.isSuperAdmin &&
+            role == AccountRole.ADVANCED
+        val user = AuthenticatedUser(
+            username = resolvedName,
+            role = role,
+            createdAtMs = System.currentTimeMillis(),
+            isLocalOnly = false,
+            firebaseUid = firebaseUid,
+            email = cleanEmail,
+            mobileNumber = cleanPhone,
+            isGoogleLinked = true,
+            isSuperAdmin = role == AccountRole.ADVANCED && (isSuperAdmin || preserveSuperAdmin),
+        )
+        preferencesRepository.setSealedSession(null)
+        _currentUser.value = user
+        return user
+    }
+
+    fun unlockSuperAdmin(passwordInput: String): AuthResult {
+        val current = _currentUser.value
+            ?: return AuthResult.Error("Sign in with an Advanced Account before unlocking Super Admin.")
+        if (current.role != AccountRole.ADVANCED) {
+            return AuthResult.Error("Super Admin requires an active Advanced Account. Normal or guest accounts cannot unlock Super Admin.")
+        }
+        if (!authSecurityManager.verifySuperAdminPassword(passwordInput)) {
+            return AuthResult.Error("Incorrect Super Admin password.")
+        }
+        val upgraded = current.copy(isSuperAdmin = true)
+        _currentUser.value = upgraded
+        return AuthResult.Success(upgraded)
+    }
+
+    fun lockSuperAdmin() {
+        val current = _currentUser.value ?: return
+        if (current.isSuperAdmin) {
+            _currentUser.value = current.copy(isSuperAdmin = false)
+        }
     }
 
     suspend fun logout() {

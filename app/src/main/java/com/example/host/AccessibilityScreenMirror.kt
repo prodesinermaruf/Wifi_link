@@ -226,6 +226,7 @@ class AccessibilityScreenMirror(
 
     private val controllerConnected = AtomicBoolean(false)
     private val mediaProjectionActive = AtomicBoolean(false)
+    private val cameraStreamingActive = AtomicBoolean(false)
     private val accessibilityEnabled = AtomicBoolean(false)
     private val fastUiMirrorMode = AtomicBoolean(false)
     private val captureInFlight = AtomicBoolean(false)
@@ -269,7 +270,15 @@ class AccessibilityScreenMirror(
     fun onMediaProjectionStateChanged(active: Boolean) {
         mediaProjectionActive.set(active)
         evaluateLoopState()
-        if (!active && controllerConnected.get()) {
+        if (!active && controllerConnected.get() && !cameraStreamingActive.get()) {
+            refreshSignals.trySend(Unit)
+        }
+    }
+
+    fun setCameraStreamingActive(active: Boolean) {
+        cameraStreamingActive.set(active)
+        evaluateLoopState()
+        if (!active && controllerConnected.get() && !mediaProjectionActive.get()) {
             refreshSignals.trySend(Unit)
         }
     }
@@ -325,7 +334,7 @@ class AccessibilityScreenMirror(
     }
 
     private fun shouldRun(): Boolean =
-        controllerConnected.get() && !mediaProjectionActive.get() && accessibilityEnabled.get()
+        controllerConnected.get() && !mediaProjectionActive.get() && !cameraStreamingActive.get() && accessibilityEnabled.get()
 
     @Synchronized
     private fun evaluateLoopState() {

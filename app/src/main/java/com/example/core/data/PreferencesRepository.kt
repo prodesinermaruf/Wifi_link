@@ -7,10 +7,13 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.core.model.ConnectionMode
+import com.example.core.model.ParentalDeviceRole
 import com.example.core.model.SpeedEndpointConfig
 import com.example.core.model.StreamQualityPreset
 import com.example.core.model.ThemePreference
@@ -56,6 +59,18 @@ data class AppPreferences(
     val screenTimeDowntimeEnabled: Boolean = false,
     val screenTimeBlockedPackages: Set<String> = emptySet(),
     val localStorageTreeUri: String? = null,
+    val cursorSensitivity: Float = 1.0f,
+    val targetFps: Int = 30,
+    val relayEnabled: Boolean = false,
+    val relayUrl: String = "",
+    val relayRoomToken: String = "",
+    val connectionMode: ConnectionMode = ConnectionMode.AUTO,
+    val deviceRole: ParentalDeviceRole = ParentalDeviceRole.PARENT,
+    val turnServerUrl: String = "",
+    val turnUsername: String = "",
+    val turnCredential: String = "",
+    val customRtdbUrl: String = "",
+    val lastMobileNumber: String = "",
 )
 
 class PreferencesRepository(
@@ -86,6 +101,18 @@ class PreferencesRepository(
         val SCREEN_TIME_DOWNTIME_ENABLED = booleanPreferencesKey("screen_time_downtime_enabled")
         val SCREEN_TIME_BLOCKED_PACKAGES = stringSetPreferencesKey("screen_time_blocked_packages")
         val LOCAL_STORAGE_TREE_URI = stringPreferencesKey("local_storage_tree_uri")
+        val CURSOR_SENSITIVITY = floatPreferencesKey("cursor_sensitivity")
+        val TARGET_FPS = intPreferencesKey("target_fps")
+        val RELAY_ENABLED = booleanPreferencesKey("relay_enabled")
+        val RELAY_URL = stringPreferencesKey("relay_url")
+        val RELAY_ROOM_TOKEN = stringPreferencesKey("relay_room_token")
+        val CONNECTION_MODE = stringPreferencesKey("hybrid_connection_mode")
+        val DEVICE_ROLE = stringPreferencesKey("parental_device_role")
+        val TURN_SERVER_URL = stringPreferencesKey("webrtc_turn_url")
+        val TURN_USERNAME = stringPreferencesKey("webrtc_turn_username")
+        val TURN_CREDENTIAL = stringPreferencesKey("webrtc_turn_credential")
+        val CUSTOM_RTDB_URL = stringPreferencesKey("firebase_custom_rtdb_url")
+        val LAST_MOBILE_NUMBER = stringPreferencesKey("last_mobile_number")
     }
 
     private val defaultDeviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
@@ -117,6 +144,20 @@ class PreferencesRepository(
             screenTimeDowntimeEnabled = prefs[Keys.SCREEN_TIME_DOWNTIME_ENABLED] ?: false,
             screenTimeBlockedPackages = prefs[Keys.SCREEN_TIME_BLOCKED_PACKAGES] ?: emptySet(),
             localStorageTreeUri = prefs[Keys.LOCAL_STORAGE_TREE_URI]?.takeIf { it.isNotBlank() },
+            cursorSensitivity = (prefs[Keys.CURSOR_SENSITIVITY] ?: 1.0f).coerceIn(0.4f, 3.0f),
+            targetFps = (prefs[Keys.TARGET_FPS] ?: 30).coerceIn(10, 60),
+            relayEnabled = prefs[Keys.RELAY_ENABLED] ?: false,
+            relayUrl = prefs[Keys.RELAY_URL].orEmpty(),
+            relayRoomToken = prefs[Keys.RELAY_ROOM_TOKEN].orEmpty(),
+            connectionMode = prefs[Keys.CONNECTION_MODE]?.let {
+                runCatching { ConnectionMode.valueOf(it) }.getOrNull()
+            } ?: ConnectionMode.AUTO,
+            deviceRole = ParentalDeviceRole.PARENT,
+            turnServerUrl = prefs[Keys.TURN_SERVER_URL].orEmpty(),
+            turnUsername = prefs[Keys.TURN_USERNAME].orEmpty(),
+            turnCredential = prefs[Keys.TURN_CREDENTIAL].orEmpty(),
+            customRtdbUrl = prefs[Keys.CUSTOM_RTDB_URL].orEmpty(),
+            lastMobileNumber = prefs[Keys.LAST_MOBILE_NUMBER].orEmpty(),
         )
     }
 
@@ -265,6 +306,54 @@ class PreferencesRepository(
             } else {
                 prefs[Keys.LOCAL_STORAGE_TREE_URI] = uriString
             }
+        }
+    }
+
+    suspend fun setCursorSensitivity(sensitivity: Float) {
+        val clamped = sensitivity.coerceIn(0.4f, 3.0f)
+        context.wifiLinkDataStore.edit { it[Keys.CURSOR_SENSITIVITY] = clamped }
+    }
+
+    suspend fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(10, 60)
+        context.wifiLinkDataStore.edit { it[Keys.TARGET_FPS] = clamped }
+    }
+
+    suspend fun setRelayConfig(enabled: Boolean, url: String, roomToken: String) {
+        context.wifiLinkDataStore.edit { prefs ->
+            prefs[Keys.RELAY_ENABLED] = enabled
+            prefs[Keys.RELAY_URL] = url.trim()
+            prefs[Keys.RELAY_ROOM_TOKEN] = roomToken.trim()
+        }
+    }
+
+    suspend fun setConnectionMode(mode: ConnectionMode) {
+        context.wifiLinkDataStore.edit { it[Keys.CONNECTION_MODE] = mode.name }
+    }
+
+    suspend fun setDeviceRole(role: ParentalDeviceRole) {
+        context.wifiLinkDataStore.edit { it[Keys.DEVICE_ROLE] = role.name }
+    }
+
+    suspend fun setTurnServerConfig(url: String, username: String, credential: String) {
+        context.wifiLinkDataStore.edit { prefs ->
+            prefs[Keys.TURN_SERVER_URL] = url.trim()
+            prefs[Keys.TURN_USERNAME] = username.trim()
+            prefs[Keys.TURN_CREDENTIAL] = credential
+        }
+    }
+
+    suspend fun setCustomRtdbUrl(url: String) {
+        context.wifiLinkDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_RTDB_URL] = url.trim().trimEnd('/')
+        }
+    }
+
+    suspend fun setLastMobileNumber(mobileNumber: String) {
+        val normalized = com.example.core.firebase.FirebaseClientProvider.normalizeMobileNumber(mobileNumber)
+        if (!com.example.core.firebase.FirebaseClientProvider.isValidMobileNumber(normalized)) return
+        context.wifiLinkDataStore.edit { prefs ->
+            prefs[Keys.LAST_MOBILE_NUMBER] = normalized
         }
     }
 }

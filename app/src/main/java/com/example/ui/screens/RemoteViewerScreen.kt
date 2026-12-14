@@ -55,19 +55,23 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FlipCameraAndroid
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WbSunny
@@ -121,18 +125,28 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.runtime.mutableIntStateOf
+import com.example.core.model.DisplayMonitorInfo
 import com.example.controller.MediaCodecVideoDecoder
 import com.example.core.model.ActiveAppInfo
+import com.example.core.model.ActiveTransportKind
 import com.example.core.model.AppControlSupport
 import com.example.core.model.AudioSourceMode
 import com.example.core.model.ConnectionState
 import com.example.core.model.ControlMessage
+import com.example.core.model.DevicePlatform
+import com.example.core.model.HybridConnectionDiagnostics
 import com.example.core.model.KeyEventAction
 import com.example.core.model.RemoteAudioState
+import com.example.core.model.StreamQualityPreset
 import com.example.core.model.SystemActionType
 import com.example.core.model.TouchControlMode
 import com.example.core.model.TouchPointerAction
 import com.example.core.model.VideoFramePacket
+import com.example.core.model.isJpegVideoFrame
 import com.example.core.network.WiFiLinkClient
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -141,6 +155,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -154,10 +172,24 @@ fun RemoteViewerScreen(
     activeRemoteApp: ActiveAppInfo? = null,
     initialViewOnly: Boolean = false,
     remoteAudioState: RemoteAudioState = RemoteAudioState(),
+    monitors: List<DisplayMonitorInfo> = emptyList(),
+    selectedMonitorIndex: Int = 0,
+    cursorSensitivity: Float = 1.0f,
+    targetFps: Int = 30,
+    remoteWebRtcVideoTrack: VideoTrack? = null,
+    eglBaseContext: EglBase.Context? = null,
+    hybridDiagnostics: HybridConnectionDiagnostics = HybridConnectionDiagnostics(),
+    remoteCameraStatus: ControlMessage.CameraStreamStatus = ControlMessage.CameraStreamStatus(active = false),
+    onRestartIce: () -> Unit = {},
+    onSelectMonitor: (Int) -> Unit = {},
+    onSetTargetFps: (Int) -> Unit = {},
     onToggleRealtimeAudio: () -> Unit = {},
+    onToggleVoiceMic: () -> Unit = {},
     onToggleAudioRecord: () -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
     onSelectAudioSource: (AudioSourceMode) -> Unit = {},
+    onToggleCamera: () -> Unit = {},
+    onSwitchCameraLens: () -> Unit = {},
     onToggleTouchMode: (TouchControlMode) -> Unit,
     onSendInput: (ControlMessage) -> Unit,
     onReconnectNow: () -> Unit,
@@ -176,7 +208,23 @@ fun RemoteViewerScreen(
     var showPowerChoices by remember { mutableStateOf(false) }
     var showSessionDetails by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
+    var fullscreenMode by remember { mutableStateOf(false) }
+    var ctrlSticky by remember { mutableStateOf(false) }
+    var altSticky by remember { mutableStateOf(false) }
+    var shiftSticky by remember { mutableStateOf(false) }
+    var superSticky by remember { mutableStateOf(false) }
+    var currentFpsSetting by remember(targetFps) { mutableIntStateOf(targetFps) }
+    var currentQualityPreset by remember { mutableStateOf(StreamQualityPreset.AUTO_ADAPTIVE) }
     var textDraft by remember { mutableStateOf("") }
+
+    fun activeMetaMask(): Int {
+        var meta = 0
+        if (ctrlSticky) meta = meta or AndroidKeyEvent.META_CTRL_ON
+        if (altSticky) meta = meta or AndroidKeyEvent.META_ALT_ON
+        if (shiftSticky) meta = meta or AndroidKeyEvent.META_SHIFT_ON
+        if (superSticky) meta = meta or AndroidKeyEvent.META_META_ON
+        return meta
+    }
 
     // Auto-transparency state: bright on touch/interaction, translucent ghost when idle
     var lastHudInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -230,6 +278,20 @@ fun RemoteViewerScreen(
     var snapshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var isMirrorMode by remember { mutableStateOf(false) }
     var hasRenderedH264 by remember { mutableStateOf(false) }
+    var hasRenderedWebRtcFrame by remember { mutableStateOf(false) }
+    LaunchedEffect(remoteWebRtcVideoTrack) {
+        hasRenderedWebRtcFrame = false
+    }
+    val isCameraModeActive = remoteCameraStatus.active
+    var wasCameraActive by remember { mutableStateOf(false) }
+    LaunchedEffect(isCameraModeActive) {
+        if (wasCameraActive && !isCameraModeActive) {
+            snapshotBitmap = null
+            isMirrorMode = false
+            onSendInput(ControlMessage.StreamControl(requestKeyframe = true))
+        }
+        wasCameraActive = isCameraModeActive
+    }
     var fastUiMirrorEnabled by remember { mutableStateOf(false) }
     var streamHintMessage by remember { mutableStateOf<String?>(null) }
     val jpegFrameChannel = remember(client) { Channel<VideoFramePacket>(Channel.CONFLATED) }
@@ -273,7 +335,7 @@ fun RemoteViewerScreen(
     DisposableEffect(client) {
         client.setVideoListener(
             onFrame = { frame ->
-                if ((frame.flags and VideoFramePacket.FLAG_JPEG_IMAGE) != 0) {
+                if (isJpegVideoFrame(frame.flags, frame.data)) {
                     jpegFrameChannel.trySend(frame)
                 } else {
                     isMirrorMode = false
@@ -318,6 +380,7 @@ fun RemoteViewerScreen(
         else 9f / 16f
     }
 
+    val isDesktopPeer = (connectionState as? ConnectionState.Connected)?.metrics?.peerPlatform == DevicePlatform.DESKTOP
     var surfaceSize by remember { mutableStateOf(IntSize(1, 1)) }
 
     BoxWithConstraints(
@@ -326,7 +389,31 @@ fun RemoteViewerScreen(
             .background(Color(0xFF05080D))
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
-                if (native.keyCode != AndroidKeyEvent.KEYCODE_BACK) {
+                if (native.keyCode == AndroidKeyEvent.KEYCODE_BACK) {
+                    return@onPreviewKeyEvent false
+                }
+                if (isDesktopPeer) {
+                    // Wifi_linkPC triggers a full OS key press on every input_key and maps unknown keys to SPACE.
+                    // Only forward special navigation/control keys once on KeyDown, and forward printable chars as InputText.
+                    if (keyEvent.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent true
+                    }
+                    if (native.keyCode in DESKTOP_SPECIAL_KEYCODES) {
+                        onSendInput(
+                            ControlMessage.InputKey(
+                                keyCode = native.keyCode,
+                                metaState = native.metaState,
+                                action = KeyEventAction.CLICK,
+                            ),
+                        )
+                    } else if (native.unicodeChar != 0) {
+                        val ch = native.unicodeChar.toChar().toString()
+                        if (ch.isNotEmpty()) {
+                            onSendInput(ControlMessage.InputText(ch))
+                        }
+                    }
+                    true
+                } else {
                     val action = when (keyEvent.type) {
                         KeyEventType.KeyDown -> KeyEventAction.DOWN
                         KeyEventType.KeyUp -> KeyEventAction.UP
@@ -337,7 +424,7 @@ fun RemoteViewerScreen(
                             keyCode = native.keyCode,
                             metaState = native.metaState,
                             action = action,
-                        )
+                        ),
                     )
                     if (keyEvent.type == KeyEventType.KeyDown && native.unicodeChar != 0) {
                         val ch = native.unicodeChar.toChar().toString()
@@ -346,8 +433,6 @@ fun RemoteViewerScreen(
                         }
                     }
                     true
-                } else {
-                    false
                 }
             },
     ) {
@@ -364,12 +449,13 @@ fun RemoteViewerScreen(
             }
         }
 
-        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (never overlaps controller status bar)
+        // Remote Display Canvas preserving aspect ratio inside safe system-bar bounds (or edge-to-edge fullscreen when enabled)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .then(
+                    if (fullscreenMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding(),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             val canvasModifier = if (containerAspect > remoteAspectRatio) {
@@ -423,8 +509,8 @@ fun RemoteViewerScreen(
                             }
                         }
                     }
-                    // Unified ultra-low-latency live touch + trackpad processor
-                    .pointerInput(touchMode, surfaceSize, isViewOnly) {
+                    // Unified ultra-low-latency live touch + trackpad + desktop OS pointer processor
+                    .pointerInput(touchMode, surfaceSize, isViewOnly, isDesktopPeer) {
                         if (isViewOnly) return@pointerInput
                         val w = surfaceSize.width.coerceAtLeast(1).toFloat()
                         val h = surfaceSize.height.coerceAtLeast(1).toFloat()
@@ -442,62 +528,129 @@ fun RemoteViewerScreen(
                             var lastSentY = down.position.y
                             var totalMovePx = 0f
                             var trackpadDragging = false
+                            var desktopDragStarted = false
                             var twoFingerLastCentroid: Offset? = null
                             var lastTwoFingerScrollMs = 0L
+                            var maxPointerCount = 1
+                            var twoFingerScrolled = false
 
                             if (touchMode == TouchControlMode.DIRECT_TOUCH) {
                                 liveTouchNormX = downNormX
                                 liveTouchNormY = downNormY
                                 liveTouchActive = true
-                                onSendInput(
-                                    ControlMessage.InputTouch(
-                                        action = TouchPointerAction.DOWN,
-                                        xNorm = downNormX,
-                                        yNorm = downNormY,
-                                        pointerId = 0,
-                                        eventTimeMs = down.uptimeMillis,
+                                if (isDesktopPeer) {
+                                    cursorNormX = downNormX
+                                    cursorNormY = downNormY
+                                    onSendInput(ControlMessage.InputMove(downNormX, downNormY, buttonsMask = 0))
+                                } else {
+                                    onSendInput(
+                                        ControlMessage.InputTouch(
+                                            action = TouchPointerAction.DOWN,
+                                            xNorm = downNormX,
+                                            yNorm = downNormY,
+                                            pointerId = 0,
+                                            eventTimeMs = down.uptimeMillis,
+                                        ),
                                     )
-                                )
+                                }
                             }
 
                             try {
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressedChanges = event.changes.filter { it.pressed }
+                                    if (pressedChanges.size > maxPointerCount) {
+                                        maxPointerCount = pressedChanges.size
+                                    }
                                     if (pressedChanges.isEmpty()) {
                                         val finalChange = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                                         val upNx = ((finalChange?.position?.x ?: lastSentX) / w).coerceIn(0f, 1f)
                                         val upNy = ((finalChange?.position?.y ?: lastSentY) / h).coerceIn(0f, 1f)
+                                        val elapsed = System.currentTimeMillis() - downTimeMs
                                         if (touchMode == TouchControlMode.DIRECT_TOUCH) {
                                             liveTouchActive = false
-                                            onSendInput(
-                                                ControlMessage.InputTouch(
-                                                    action = TouchPointerAction.UP,
-                                                    xNorm = upNx,
-                                                    yNorm = upNy,
-                                                    pointerId = 0,
-                                                    eventTimeMs = finalChange?.uptimeMillis ?: System.currentTimeMillis(),
-                                                )
-                                            )
-                                        } else {
-                                            if (trackpadDragging) {
+                                            if (isDesktopPeer) {
+                                                cursorNormX = upNx
+                                                cursorNormY = upNy
+                                                when {
+                                                    desktopDragStarted -> {
+                                                        onSendInput(ControlMessage.InputMove(upNx, upNy, buttonsMask = 0))
+                                                    }
+                                                    maxPointerCount >= 2 && !twoFingerScrolled && elapsed < 400L -> {
+                                                        onSendInput(
+                                                            ControlMessage.InputTap(
+                                                                xNorm = downNormX,
+                                                                yNorm = downNormY,
+                                                                button = 2,
+                                                                longPress = true,
+                                                            ),
+                                                        )
+                                                    }
+                                                    totalMovePx < touchSlopPx -> {
+                                                        val isLong = elapsed >= 450L
+                                                        onSendInput(
+                                                            ControlMessage.InputTap(
+                                                                xNorm = upNx,
+                                                                yNorm = upNy,
+                                                                button = if (isLong) 2 else 1,
+                                                                longPress = isLong,
+                                                            ),
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        onSendInput(ControlMessage.InputMove(upNx, upNy, buttonsMask = 0))
+                                                    }
+                                                }
+                                            } else {
                                                 onSendInput(
                                                     ControlMessage.InputTouch(
                                                         action = TouchPointerAction.UP,
+                                                        xNorm = upNx,
+                                                        yNorm = upNy,
+                                                        pointerId = 0,
+                                                        eventTimeMs = finalChange?.uptimeMillis ?: System.currentTimeMillis(),
+                                                    ),
+                                                )
+                                            }
+                                        } else {
+                                            if (trackpadDragging) {
+                                                if (isDesktopPeer) {
+                                                    onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, buttonsMask = 0))
+                                                } else {
+                                                    onSendInput(
+                                                        ControlMessage.InputTouch(
+                                                            action = TouchPointerAction.UP,
+                                                            xNorm = cursorNormX,
+                                                            yNorm = cursorNormY,
+                                                            pointerId = 0,
+                                                        ),
+                                                    )
+                                                }
+                                            } else if (isDesktopPeer && maxPointerCount >= 2 && !twoFingerScrolled && elapsed < 400L) {
+                                                onSendInput(
+                                                    ControlMessage.InputTap(
                                                         xNorm = cursorNormX,
                                                         yNorm = cursorNormY,
-                                                        pointerId = 0,
-                                                    )
+                                                        button = 2,
+                                                        longPress = true,
+                                                    ),
                                                 )
                                             } else if (totalMovePx < touchSlopPx) {
-                                                val isLong = (System.currentTimeMillis() - downTimeMs) >= 450L
-                                                onSendInput(ControlMessage.InputTap(cursorNormX, cursorNormY, longPress = isLong))
+                                                val isLong = elapsed >= 450L
+                                                onSendInput(
+                                                    ControlMessage.InputTap(
+                                                        xNorm = cursorNormX,
+                                                        yNorm = cursorNormY,
+                                                        button = if (isLong && isDesktopPeer) 2 else 1,
+                                                        longPress = isLong,
+                                                    ),
+                                                )
                                             }
                                         }
                                         break
                                     }
 
-                                    // Two-finger gesture -> smooth scroll on target
+                                    // Two-finger gesture -> smooth scroll on target (or 2-finger tap for desktop right click)
                                     if (pressedChanges.size >= 2) {
                                         val c0 = pressedChanges[0].position
                                         val c1 = pressedChanges[1].position
@@ -508,13 +661,14 @@ fun RemoteViewerScreen(
                                             val dxNorm = (centroid.x - prev.x) / w
                                             val dyNorm = (centroid.y - prev.y) / h
                                             if (hypot(dxNorm.toDouble(), dyNorm.toDouble()) > 0.015) {
+                                                twoFingerScrolled = true
                                                 onSendInput(
                                                     ControlMessage.InputScroll(
                                                         xNorm = (centroid.x / w).coerceIn(0.1f, 0.9f),
                                                         yNorm = (centroid.y / h).coerceIn(0.1f, 0.9f),
                                                         deltaXNorm = dxNorm.coerceIn(-0.6f, 0.6f),
                                                         deltaYNorm = dyNorm.coerceIn(-0.6f, 0.6f),
-                                                    )
+                                                    ),
                                                 )
                                                 twoFingerLastCentroid = centroid
                                                 lastTwoFingerScrollMs = now
@@ -540,23 +694,39 @@ fun RemoteViewerScreen(
                                         liveTouchNormX = nx
                                         liveTouchNormY = ny
                                         val now = System.currentTimeMillis()
+                                        if (isDesktopPeer && !desktopDragStarted && totalMovePx >= touchSlopPx && (now - downTimeMs) >= 240L) {
+                                            desktopDragStarted = true
+                                            onSendInput(ControlMessage.InputMove(nx, ny, buttonsMask = 1))
+                                        }
                                         val movedSinceSent = hypot(
                                             (primary.position.x - lastSentX).toDouble(),
                                             (primary.position.y - lastSentY).toDouble(),
                                         )
-                                        if (movedSinceSent >= 2.0 && (now - lastMoveSentMs >= 16L || movedSinceSent >= 8.0)) {
+                                        if (movedSinceSent >= 2.0 && (now - lastMoveSentMs >= 14L || movedSinceSent >= 8.0)) {
                                             lastSentX = primary.position.x
                                             lastSentY = primary.position.y
                                             lastMoveSentMs = now
-                                            onSendInput(
-                                                ControlMessage.InputTouch(
-                                                    action = TouchPointerAction.MOVE,
-                                                    xNorm = nx,
-                                                    yNorm = ny,
-                                                    pointerId = 0,
-                                                    eventTimeMs = primary.uptimeMillis,
+                                            if (isDesktopPeer) {
+                                                cursorNormX = nx
+                                                cursorNormY = ny
+                                                onSendInput(
+                                                    ControlMessage.InputMove(
+                                                        xNorm = nx,
+                                                        yNorm = ny,
+                                                        buttonsMask = if (desktopDragStarted) 1 else 0,
+                                                    ),
                                                 )
-                                            )
+                                            } else {
+                                                onSendInput(
+                                                    ControlMessage.InputTouch(
+                                                        action = TouchPointerAction.MOVE,
+                                                        xNorm = nx,
+                                                        yNorm = ny,
+                                                        pointerId = 0,
+                                                        eventTimeMs = primary.uptimeMillis,
+                                                    ),
+                                                )
+                                            }
                                         }
                                         primary.consume()
                                     } else {
@@ -566,32 +736,43 @@ fun RemoteViewerScreen(
                                             (System.currentTimeMillis() - downTimeMs) >= 260L
                                         ) {
                                             trackpadDragging = true
-                                            onSendInput(
-                                                ControlMessage.InputTouch(
-                                                    action = TouchPointerAction.DOWN,
-                                                    xNorm = cursorNormX,
-                                                    yNorm = cursorNormY,
-                                                    pointerId = 0,
+                                            if (isDesktopPeer) {
+                                                onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, buttonsMask = 1))
+                                            } else {
+                                                onSendInput(
+                                                    ControlMessage.InputTouch(
+                                                        action = TouchPointerAction.DOWN,
+                                                        xNorm = cursorNormX,
+                                                        yNorm = cursorNormY,
+                                                        pointerId = 0,
+                                                    ),
                                                 )
-                                            )
+                                            }
                                         }
                                         if (stepDist > 0.5f) {
-                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f).coerceIn(0f, 1f)
-                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f).coerceIn(0f, 1f)
+                                            val sens = cursorSensitivity.coerceIn(0.4f, 3.0f)
+                                            cursorNormX = (cursorNormX + (deltaX / w) * 1.45f * sens).coerceIn(0f, 1f)
+                                            cursorNormY = (cursorNormY + (deltaY / h) * 1.45f * sens).coerceIn(0f, 1f)
                                             val now = System.currentTimeMillis()
-                                            if (now - lastMoveSentMs >= 16L) {
+                                            if (now - lastMoveSentMs >= 14L) {
                                                 lastMoveSentMs = now
-                                                if (trackpadDragging) {
+                                                if (trackpadDragging && !isDesktopPeer) {
                                                     onSendInput(
                                                         ControlMessage.InputTouch(
                                                             action = TouchPointerAction.MOVE,
                                                             xNorm = cursorNormX,
                                                             yNorm = cursorNormY,
                                                             pointerId = 0,
-                                                        )
+                                                        ),
                                                     )
                                                 } else {
-                                                    onSendInput(ControlMessage.InputMove(cursorNormX, cursorNormY, 0))
+                                                    onSendInput(
+                                                        ControlMessage.InputMove(
+                                                            xNorm = cursorNormX,
+                                                            yNorm = cursorNormY,
+                                                            buttonsMask = if (trackpadDragging) 1 else 0,
+                                                        ),
+                                                    )
                                                 }
                                             }
                                         }
@@ -601,14 +782,20 @@ fun RemoteViewerScreen(
                             } catch (t: Throwable) {
                                 if (touchMode == TouchControlMode.DIRECT_TOUCH && liveTouchActive) {
                                     liveTouchActive = false
-                                    onSendInput(
-                                        ControlMessage.InputTouch(
-                                            action = TouchPointerAction.CANCEL,
-                                            xNorm = liveTouchNormX,
-                                            yNorm = liveTouchNormY,
-                                            pointerId = 0,
+                                    if (isDesktopPeer) {
+                                        if (desktopDragStarted) {
+                                            onSendInput(ControlMessage.InputMove(liveTouchNormX, liveTouchNormY, buttonsMask = 0))
+                                        }
+                                    } else {
+                                        onSendInput(
+                                            ControlMessage.InputTouch(
+                                                action = TouchPointerAction.CANCEL,
+                                                xNorm = liveTouchNormX,
+                                                yNorm = liveTouchNormY,
+                                                pointerId = 0,
+                                            ),
                                         )
-                                    )
+                                    }
                                 }
                                 throw t
                             }
@@ -642,16 +829,77 @@ fun RemoteViewerScreen(
                         }
                     },
                     update = { surfaceView ->
-                        surfaceView.visibility = if (isMirrorMode) View.GONE else View.VISIBLE
+                        surfaceView.visibility = if (isCameraModeActive || isMirrorMode || (remoteWebRtcVideoTrack != null && hasRenderedWebRtcFrame)) View.GONE else View.VISIBLE
                     },
                 )
 
+                val currentWebRtcTrack = remoteWebRtcVideoTrack
+                if (currentWebRtcTrack != null && eglBaseContext != null) {
+                    var rendererView by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+                    DisposableEffect(currentWebRtcTrack, rendererView) {
+                        val renderer = rendererView
+                        if (renderer != null) {
+                            runCatching { currentWebRtcTrack.addSink(renderer) }
+                        }
+                        onDispose {
+                            if (renderer != null) {
+                                runCatching { currentWebRtcTrack.removeSink(renderer) }
+                            }
+                        }
+                    }
+                    DisposableEffect(eglBaseContext) {
+                        onDispose {
+                            runCatching { rendererView?.release() }
+                            rendererView = null
+                        }
+                    }
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("webrtc_video_renderer"),
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).apply {
+                                init(
+                                    eglBaseContext,
+                                    object : RendererCommon.RendererEvents {
+                                        override fun onFirstFrameRendered() {
+                                            post { hasRenderedWebRtcFrame = true }
+                                        }
+
+                                        override fun onFrameResolutionChanged(
+                                            frameWidth: Int,
+                                            frameHeight: Int,
+                                            rotation: Int,
+                                        ) {
+                                            val rotated = (rotation % 180) != 0
+                                            val resolvedW = if (rotated) frameHeight else frameWidth
+                                            val resolvedH = if (rotated) frameWidth else frameHeight
+                                            if (resolvedW > 0 && resolvedH > 0) {
+                                                post {
+                                                    videoWidth = resolvedW
+                                                    videoHeight = resolvedH
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                                setEnableHardwareScaler(true)
+                                rendererView = this
+                            }
+                        },
+                        update = { renderer ->
+                            renderer.visibility = if (isCameraModeActive) View.GONE else View.VISIBLE
+                        },
+                    )
+                }
+
                 val currentSnapshot = snapshotBitmap
-                if (isMirrorMode && currentSnapshot != null) {
+                if (currentSnapshot != null && (isCameraModeActive || (isMirrorMode && (currentWebRtcTrack == null || !hasRenderedWebRtcFrame)))) {
                     Image(
                         bitmap = currentSnapshot,
-                        contentDescription = "Remote device screen",
-                        contentScale = ContentScale.FillBounds,
+                        contentDescription = if (isCameraModeActive) "Remote live camera feed" else "Remote device screen",
+                        contentScale = if (isCameraModeActive) ContentScale.Fit else ContentScale.FillBounds,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("remote_snapshot_frame"),
@@ -700,7 +948,18 @@ fun RemoteViewerScreen(
             val topStatusText = when (connectionState) {
                 is ConnectionState.Connected -> {
                     val m = connectionState.metrics
-                    "${m.peerName} · ${m.rttMs}ms · ${m.fps}fps"
+                    val transportTag = if (hybridDiagnostics.activeTransport == ActiveTransportKind.ONLINE_WEBRTC) {
+                        "WebRTC (${hybridDiagnostics.iceState})"
+                    } else {
+                        "LAN"
+                    }
+                    val rttVal = if (hybridDiagnostics.latencyMs > 0) hybridDiagnostics.latencyMs else m.rttMs
+                    val camTag = if (isCameraModeActive) {
+                        if (remoteCameraStatus.useFrontCamera) " · Front Cam" else " · Back Cam"
+                    } else {
+                        ""
+                    }
+                    "${m.peerName} · $transportTag · ${rttVal}ms · ${m.fps}fps$camTag"
                 }
                 is ConnectionState.Reconnecting -> "Reconnecting #${connectionState.attempt}…"
                 else -> "Connecting…"
@@ -758,8 +1017,11 @@ fun RemoteViewerScreen(
             }
         }
 
-        // Helpful AirDroid screen-wait/wake overlay only when no video frame or snapshot has rendered yet
-        if (connectionState is ConnectionState.Connected && !hasRenderedH264 && snapshotBitmap == null) {
+        // Helpful AirDroid screen-wait/wake overlay only when no video frame, WebRTC track, or snapshot has rendered yet
+        if (connectionState is ConnectionState.Connected &&
+            snapshotBitmap == null &&
+            ((!hasRenderedH264 && remoteWebRtcVideoTrack == null) || isCameraModeActive)
+        ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xCC0C131C),
@@ -779,7 +1041,11 @@ fun RemoteViewerScreen(
                         modifier = Modifier.size(22.dp),
                     )
                     Text(
-                        text = streamHintMessage ?: "Waiting for live display frames…",
+                        text = if (isCameraModeActive) {
+                            remoteCameraStatus.message ?: "Starting remote camera stream…"
+                        } else {
+                            streamHintMessage ?: "Waiting for live display frames…"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xFFE2E8F0),
                     )
@@ -853,10 +1119,22 @@ fun RemoteViewerScreen(
                             color = Color(0xFF94A3B8),
                         )
                     }
-                    Button(onClick = onReconnectNow) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Reconnect Now")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onReconnectNow) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reconnect Now")
+                        }
+                        if (hybridDiagnostics.activeTransport == ActiveTransportKind.ONLINE_WEBRTC ||
+                            hybridDiagnostics.iceState != "IDLE"
+                        ) {
+                            OutlinedButton(
+                                onClick = onRestartIce,
+                                modifier = Modifier.testTag("viewer_restart_ice_button"),
+                            ) {
+                                Text("Restart ICE")
+                            }
+                        }
                     }
                 }
             }
@@ -1067,6 +1345,105 @@ fun RemoteViewerScreen(
                                     )
                                 }
                             }
+
+                            // Desktop Monitor Selector + Adaptive FPS Controls
+                            if (isDesktopPeer) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("viewer_desktop_stream_controls"),
+                                ) {
+                                    if (monitors.size > 1) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        ) {
+                                            monitors.forEach { mon ->
+                                                FilterChip(
+                                                    selected = mon.index == selectedMonitorIndex,
+                                                    onClick = {
+                                                        touchHud()
+                                                        onSelectMonitor(mon.index)
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Filled.Monitor, null, modifier = Modifier.size(14.dp))
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            "${mon.name} (${mon.width}x${mon.height})",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("monitor_chip_${mon.index}"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "FPS:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF9CA3AF),
+                                        )
+                                        listOf(15, 30, 60).forEach { fpsOpt ->
+                                            FilterChip(
+                                                selected = currentFpsSetting == fpsOpt,
+                                                onClick = {
+                                                    touchHud()
+                                                    currentFpsSetting = fpsOpt
+                                                    onSetTargetFps(fpsOpt)
+                                                    onSendInput(
+                                                        ControlMessage.StreamControl(
+                                                            requestKeyframe = true,
+                                                            targetFps = fpsOpt,
+                                                            requestHighFpsCapture = fpsOpt >= 45,
+                                                        ),
+                                                    )
+                                                },
+                                                label = { Text("$fpsOpt", style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("viewer_fps_chip_$fpsOpt"),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        Text(
+                                            text = "Quality:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF9CA3AF),
+                                        )
+                                        listOf(
+                                            StreamQualityPreset.AUTO_ADAPTIVE to "Auto",
+                                            StreamQualityPreset.LOW_LATENCY_720P to "720p",
+                                            StreamQualityPreset.CRISP_1080P to "1080p",
+                                        ).forEach { (preset, label) ->
+                                            FilterChip(
+                                                selected = currentQualityPreset == preset,
+                                                onClick = {
+                                                    touchHud()
+                                                    currentQualityPreset = preset
+                                                    onSendInput(
+                                                        ControlMessage.StreamControl(
+                                                            maxWidth = preset.maxWidth,
+                                                            maxHeight = preset.maxHeight,
+                                                            targetBitrateBps = preset.initialBitrateBps,
+                                                            targetFps = currentFpsSetting,
+                                                            requestKeyframe = true,
+                                                        ),
+                                                    )
+                                                },
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("viewer_quality_chip_${preset.name}"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1164,17 +1541,119 @@ fun RemoteViewerScreen(
                                     modifier = Modifier.testTag("scroll_down_chip"),
                                 )
                                 AssistChip(
-                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_ENTER)) },
+                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_ENTER, metaState = activeMetaMask())) },
                                     label = { Text("Enter", style = MaterialTheme.typography.labelSmall) },
                                 )
                                 AssistChip(
-                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_DEL)) },
+                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_DEL, metaState = activeMetaMask())) },
                                     label = { Text("Backspace", style = MaterialTheme.typography.labelSmall) },
                                 )
                                 AssistChip(
-                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_ESCAPE)) },
+                                    onClick = { onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_ESCAPE, metaState = activeMetaMask())) },
                                     label = { Text("Esc", style = MaterialTheme.typography.labelSmall) },
                                 )
+                                if (isDesktopPeer) {
+                                    AssistChip(
+                                        onClick = {
+                                            val meta = activeMetaMask()
+                                            onSendInput(ControlMessage.InputKey(keyCode = AndroidKeyEvent.KEYCODE_TAB, metaState = meta))
+                                        },
+                                        label = { Text("Tab", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_tab_chip"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputTap(
+                                                    xNorm = cursorNormX,
+                                                    yNorm = cursorNormY,
+                                                    button = 2,
+                                                    longPress = true,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Right Click", style = MaterialTheme.typography.labelSmall) },
+                                        leadingIcon = { Icon(Icons.Filled.Mouse, null, Modifier.size(14.dp)) },
+                                        modifier = Modifier.testTag("desktop_right_click_chip"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputTap(
+                                                    xNorm = cursorNormX,
+                                                    yNorm = cursorNormY,
+                                                    button = 1,
+                                                    clickCount = 2,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Double Click", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_double_click_chip"),
+                                    )
+                                    FilterChip(
+                                        selected = ctrlSticky,
+                                        onClick = { ctrlSticky = !ctrlSticky },
+                                        label = { Text("Ctrl", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_ctrl"),
+                                    )
+                                    FilterChip(
+                                        selected = altSticky,
+                                        onClick = { altSticky = !altSticky },
+                                        label = { Text("Alt", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_alt"),
+                                    )
+                                    FilterChip(
+                                        selected = shiftSticky,
+                                        onClick = { shiftSticky = !shiftSticky },
+                                        label = { Text("Shift", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_shift"),
+                                    )
+                                    FilterChip(
+                                        selected = superSticky,
+                                        onClick = { superSticky = !superSticky },
+                                        label = { Text("Super", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_mod_super"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_C,
+                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Ctrl+C", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_copy"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_V,
+                                                    metaState = AndroidKeyEvent.META_CTRL_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Ctrl+V", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_paste"),
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            onSendInput(
+                                                ControlMessage.InputKey(
+                                                    keyCode = AndroidKeyEvent.KEYCODE_TAB,
+                                                    metaState = AndroidKeyEvent.META_ALT_ON,
+                                                    action = KeyEventAction.CLICK,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text("Alt+Tab", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("desktop_shortcut_alttab"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1227,6 +1706,67 @@ fun RemoteViewerScreen(
                                     Icon(Icons.Filled.PowerSettingsNew, null, Modifier.size(14.dp), tint = Color(0xFFFB7185))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Power", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val audioBannerText = remoteAudioState.statusMessage?.takeIf {
+                    it.isNotBlank() && it != "Real-time audio stopped"
+                }
+                if (!isViewOnly && (remoteAudioState.isListening || audioBannerText != null)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xEB0E1621),
+                        border = BorderStroke(
+                            1.dp,
+                            if (remoteAudioState.isListening) Color(0xFF10B981) else Color(0xFF334155),
+                        ),
+                        modifier = Modifier.testTag("remote_audio_status_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (remoteAudioState.source == AudioSourceMode.MICROPHONE) {
+                                    Icons.Filled.Mic
+                                } else {
+                                    Icons.Filled.GraphicEq
+                                },
+                                contentDescription = null,
+                                tint = if (remoteAudioState.isListening) Color(0xFF10B981) else Color(0xFF38BDF8),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = audioBannerText ?: "Listening to ${remoteAudioState.source.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 230.dp),
+                            )
+                            if (!remoteAudioState.isListening &&
+                                remoteAudioState.source == AudioSourceMode.DEVICE_PLAYBACK
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        touchHud()
+                                        onToggleVoiceMic()
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF10B981).copy(alpha = 0.2f),
+                                    border = BorderStroke(1.dp, Color(0xFF10B981)),
+                                    modifier = Modifier.testTag("remote_audio_switch_mic_chip"),
+                                ) {
+                                    Text(
+                                        text = "Use Mic",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color(0xFF6EE7B7),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
                                 }
                             }
                         }
@@ -1370,12 +1910,12 @@ fun RemoteViewerScreen(
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 AirDroidHudButton(
                                     icon = Icons.AutoMirrored.Filled.VolumeDown,
                                     contentDescription = "Volume Down",
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_volume_down_button",
                                     onClick = {
@@ -1386,7 +1926,7 @@ fun RemoteViewerScreen(
                                 AirDroidHudButton(
                                     icon = Icons.AutoMirrored.Filled.VolumeOff,
                                     contentDescription = "Mute Device Audio",
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_volume_mute_button",
                                     onClick = {
@@ -1397,7 +1937,7 @@ fun RemoteViewerScreen(
                                 AirDroidHudButton(
                                     icon = Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = "Volume Up",
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_volume_up_button",
                                     onClick = {
@@ -1408,9 +1948,9 @@ fun RemoteViewerScreen(
                                 AirDroidHudButton(
                                     icon = Icons.Filled.GraphicEq,
                                     contentDescription = if (remoteAudioState.isListening) "Stop real-time audio" else "Listen to real-time audio",
-                                    tint = if (remoteAudioState.isListening) Color(0xFF22D3EE) else Color(0xFFE2E8F0),
-                                    active = remoteAudioState.isListening,
-                                    size = 28.dp,
+                                    tint = if (remoteAudioState.isListening && remoteAudioState.source == AudioSourceMode.DEVICE_PLAYBACK) Color(0xFF22D3EE) else Color(0xFFE2E8F0),
+                                    active = remoteAudioState.isListening && remoteAudioState.source == AudioSourceMode.DEVICE_PLAYBACK,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_realtime_audio_button",
                                     onClick = {
@@ -1418,12 +1958,27 @@ fun RemoteViewerScreen(
                                         onToggleRealtimeAudio()
                                     },
                                 )
+                                val micListening = remoteAudioState.isListening &&
+                                    remoteAudioState.source == AudioSourceMode.MICROPHONE
+                                AirDroidHudButton(
+                                    icon = Icons.Filled.Mic,
+                                    contentDescription = if (micListening) "Stop host voice microphone" else "Listen to host voice microphone",
+                                    tint = if (micListening) Color(0xFF10B981) else Color(0xFFE2E8F0),
+                                    active = micListening,
+                                    size = 25.dp,
+                                    iconSize = 14.dp,
+                                    testTag = "remote_voice_mic_button",
+                                    onClick = {
+                                        touchHud()
+                                        onToggleVoiceMic()
+                                    },
+                                )
                                 AirDroidHudButton(
                                     icon = if (remoteAudioState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
                                     contentDescription = if (remoteAudioState.isRecording) "Stop recording audio" else "Record audio",
                                     tint = if (remoteAudioState.isRecording) Color(0xFFFB7185) else Color(0xFFF43F5E),
                                     active = remoteAudioState.isRecording,
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_audio_record_button",
                                     onClick = {
@@ -1432,10 +1987,38 @@ fun RemoteViewerScreen(
                                     },
                                 )
                                 AirDroidHudButton(
+                                    icon = if (isCameraModeActive) Icons.Filled.VideocamOff else Icons.Filled.PhotoCamera,
+                                    contentDescription = if (isCameraModeActive) "Stop remote camera" else "Start remote camera",
+                                    tint = if (isCameraModeActive) Color(0xFF22D3EE) else Color(0xFFE2E8F0),
+                                    active = isCameraModeActive,
+                                    size = 25.dp,
+                                    iconSize = 14.dp,
+                                    testTag = "viewer_camera_toggle_button",
+                                    onClick = {
+                                        touchHud()
+                                        onToggleCamera()
+                                    },
+                                )
+                                if (isCameraModeActive) {
+                                    AirDroidHudButton(
+                                        icon = Icons.Filled.FlipCameraAndroid,
+                                        contentDescription = if (remoteCameraStatus.useFrontCamera) "Switch to back camera" else "Switch to front camera",
+                                        tint = Color(0xFF38BDF8),
+                                        active = true,
+                                        size = 25.dp,
+                                        iconSize = 14.dp,
+                                        testTag = "viewer_camera_flip_button",
+                                        onClick = {
+                                            touchHud()
+                                            onSwitchCameraLens()
+                                        },
+                                    )
+                                }
+                                AirDroidHudButton(
                                     icon = Icons.Filled.WbSunny,
                                     contentDescription = "Turn target screen on",
                                     tint = Color(0xFFFACC15),
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_screen_on_button",
                                     onClick = {
@@ -1448,7 +2031,7 @@ fun RemoteViewerScreen(
                                     contentDescription = "Power options: Screen On, Lock screen or Power menu",
                                     tint = if (showPowerChoices) Color(0xFFFB7185) else Color(0xFF22D3EE),
                                     active = showPowerChoices,
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "remote_power_button",
                                     onClick = {
@@ -1457,9 +2040,21 @@ fun RemoteViewerScreen(
                                     },
                                 )
                                 AirDroidHudButton(
+                                    icon = if (fullscreenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    contentDescription = if (fullscreenMode) "Exit Fullscreen" else "Fullscreen Display",
+                                    active = fullscreenMode,
+                                    size = 25.dp,
+                                    iconSize = 14.dp,
+                                    testTag = "viewer_fullscreen_button",
+                                    onClick = {
+                                        touchHud()
+                                        fullscreenMode = !fullscreenMode
+                                    },
+                                )
+                                AirDroidHudButton(
                                     icon = Icons.Filled.Refresh,
                                     contentDescription = "Reconnect stream",
-                                    size = 28.dp,
+                                    size = 25.dp,
                                     iconSize = 14.dp,
                                     testTag = "viewer_reconnect_button",
                                     onClick = {
@@ -1493,7 +2088,7 @@ fun RemoteViewerScreen(
                                             text = if (fastUiMirrorEnabled) "Fast 60" else "Fast UI",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (fastUiMirrorEnabled) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                         )
                                     }
                                     Surface(
@@ -1516,7 +2111,7 @@ fun RemoteViewerScreen(
                                             text = "60 FPS",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = Color(0xFF22D3EE),
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                                         )
                                     }
                                 }
@@ -1562,3 +2157,23 @@ private fun AirDroidHudButton(
         }
     }
 }
+
+private val DESKTOP_SPECIAL_KEYCODES = setOf(
+    AndroidKeyEvent.KEYCODE_DEL,
+    AndroidKeyEvent.KEYCODE_FORWARD_DEL,
+    AndroidKeyEvent.KEYCODE_ENTER,
+    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+    AndroidKeyEvent.KEYCODE_TAB,
+    AndroidKeyEvent.KEYCODE_ESCAPE,
+    AndroidKeyEvent.KEYCODE_DPAD_UP,
+    AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+    AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+    AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+    AndroidKeyEvent.KEYCODE_MOVE_HOME,
+    AndroidKeyEvent.KEYCODE_MOVE_END,
+    AndroidKeyEvent.KEYCODE_SPACE,
+    AndroidKeyEvent.KEYCODE_PAGE_UP,
+    AndroidKeyEvent.KEYCODE_PAGE_DOWN,
+    AndroidKeyEvent.KEYCODE_INSERT,
+)
+

@@ -20,7 +20,11 @@ import android.util.Base64
 import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import android.app.ActivityManager
+import android.provider.Settings
+import com.example.core.model.BookmarkFolder
 import com.example.core.model.ControlMessage
+import com.example.core.model.DisplayMonitorInfo
 import com.example.core.model.InstalledAppSummary
 import com.example.core.model.RemoteFileAction
 import com.example.core.model.RemoteFileEntry
@@ -290,6 +294,7 @@ object DeviceManagementHelper {
                 isInternalStorage = true,
                 freeBytes = free,
                 totalBytes = total,
+                bookmarks = androidStorageBookmarks(),
             )
         }
 
@@ -345,7 +350,188 @@ object DeviceManagementHelper {
             freeBytes = freeBytes,
             totalBytes = totalBytes,
             storageRootPath = root.absolutePath,
+            bookmarks = androidStorageBookmarks(root = root, isInternalStorage = isFullDeviceStorage),
         )
+    }
+
+    fun androidStorageBookmarks(
+        root: File? = null,
+        isInternalStorage: Boolean = true,
+    ): List<BookmarkFolder> {
+        if (!isInternalStorage && root != null) {
+            return listOf(BookmarkFolder(id = "root", label = "Shared Root", relativePath = ""))
+        }
+        val candidates = listOf(
+            BookmarkFolder(id = "root", label = "Internal Storage", relativePath = ""),
+            BookmarkFolder(id = "gallery", label = "Gallery (DCIM)", relativePath = "DCIM"),
+            BookmarkFolder(id = "pictures", label = "Pictures", relativePath = "Pictures"),
+            BookmarkFolder(id = "videos", label = "Videos", relativePath = "Movies"),
+            BookmarkFolder(id = "downloads", label = "Downloads", relativePath = "Download"),
+            BookmarkFolder(id = "documents", label = "Documents", relativePath = "Documents"),
+            BookmarkFolder(id = "apks", label = "APK Search (.apk)", relativePath = "__SEARCH_APK__"),
+        )
+        if (root == null) return candidates
+        return candidates.filter { bm ->
+            bm.relativePath.isEmpty() || bm.id == "apks" || File(root, bm.relativePath).exists()
+        }.ifEmpty { listOf(BookmarkFolder(id = "root", label = "Internal Storage", relativePath = "")) }
+    }
+
+    fun searchFiles(
+        context: Context,
+        request: ControlMessage.FileSearchRequest,
+        treeUriString: String? = null,
+    ): ControlMessage.FileListResponse {
+        val rawQuery = request.query.trim()
+        val effectiveQuery = if (request.bookmarkId == "apks" && rawQuery.isBlank()) ".apk" else rawQuery
+        if (effectiveQuery.isBlank()) {
+            return listFiles(context, request.relativePath, treeUriString)
+        }
+
+        val safUri = parseTreeUri(context, treeUriString)
+        val matches = mutableListOf<RemoteFileEntry>()
+        if (safUri != null) {
+            val startRel = if (request.relativePath == "__SEARCH_APK__") "" else request.relativePath
+            val startNode = resolveSafNode(context, safUri, startRel)
+            if (startNode != null && startNode.isDirectory) {
+                val queue = ArrayDeque<Pair<String, SafDocNode>>()
+                queue.add(startRel.trim('/') to startNode)
+                var visitedDirs = 0
+                while (queue.isNotEmpty() && visitedDirs < 60 && matches.size < 120) {
+                    val (relPrefix, dirNode) = queue.removeFirst()
+                    visitedDirs++
+                    for (child in querySafChildren(context, safUri, dirNode.documentId)) {
+                        if (child.name.startsWith(".")) continue
+                        val childRel = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"
+                        if (child.name.contains(effectiveQuery, ignoreCase = true)) {
+                            matches += RemoteFileEntry(
+                                name = child.name,
+                                relativePath = childRel,
+                                isDirectory = child.isDirectory,
+                                sizeBytes = if (child.isDirectory) 0L else child.sizeBytes,
+                                lastModifiedMs = child.lastModifiedMs,
+                                mimeType = child.mimeType,
+                            )
+                        }
+                        if (child.isDirectory && childRel.count { it == '/' } < 3) {
+                            queue.add(childRel to child)
+                        }
+                    }
+                }
+            }
+            val (free, total) = storageRootDir(context).let { readStorageStats(it.first) }
+            return ControlMessage.FileListResponse(
+                relativePath = request.relativePath.takeIf { it != "__SEARCH_APK__" } ?: "",
+                entries = matches,
+                rootLabel = "Search: $effectiveQuery (${matches.size})",
+                isInternalStorage = true,
+                freeBytes = free,
+                totalBytes = total,
+                bookmarks = androidStorageBookmarks(),
+            )
+        }
+
+        val (root, isFull) = storageRootDir(context)
+        val startRel = if (request.relativePath == "__SEARCH_APK__") "" else request.relativePath
+        val startDir = resolveSafeChild(root, startRel)?.takeIf { it.exists() && it.isDirectory } ?: root
+        val rootPath = root.canonicalPath
+        val queue = ArrayDeque<Pair<File, Int>>()
+        queue.add(startDir to 0)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 160 && matches.size < 120) {
+            val (dir, depth) = queue.removeFirst()
+            visited++
+            val children = dir.listFiles()?.toList().orEmpty()
+            for (file in children) {
+                if (file.name.startsWith(".")) continue
+                val rel = file.canonicalPath.removePrefix(rootPath).trimStart(File.separatorChar)
+                    .replace(File.separatorChar, '/')
+                if (file.name.contains(effectiveQuery, ignoreCase = true)) {
+                    matches += RemoteFileEntry(
+                        name = file.name,
+                        relativePath = rel,
+                        isDirectory = file.isDirectory,
+                        sizeBytes = if (file.isDirectory) 0L else file.length(),
+                        lastModifiedMs = file.lastModified(),
+                        mimeType = if (file.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else inferMimeType(file.name),
+                    )
+                }
+                if (file.isDirectory && depth < 3) {
+                    queue.add(file to (depth + 1))
+                }
+            }
+        }
+        val (free, total) = readStorageStats(root)
+        return ControlMessage.FileListResponse(
+            relativePath = startRel,
+            entries = matches.sortedWith(compareByDescending<RemoteFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() }),
+            rootLabel = "Search: $effectiveQuery (${matches.size})",
+            isInternalStorage = isFull,
+            freeBytes = free,
+            totalBytes = total,
+            storageRootPath = root.absolutePath,
+            bookmarks = androidStorageBookmarks(root = root, isInternalStorage = isFull),
+        )
+    }
+
+    fun buildAndroidSystemInfoResponse(
+        context: Context,
+        deviceName: String,
+        networkLabel: String,
+        ipAddresses: List<String>,
+        remoteInputReady: Boolean,
+        isScreenSharing: Boolean,
+    ): ControlMessage.SystemInfoResponse {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        if (am != null) {
+            runCatching { am.getMemoryInfo(memInfo) }
+        }
+        val ramTotal = memInfo.totalMem.coerceAtLeast(0L)
+        val ramUsed = (memInfo.totalMem - memInfo.availMem).coerceAtLeast(0L)
+        val (root, _) = storageRootDir(context)
+        val (freeBytes, totalBytes) = readStorageStats(root)
+        val diskUsed = (totalBytes - freeBytes).coerceAtLeast(0L)
+
+        val battery = readBatteryPercent(context)
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val charging = bm?.isCharging == true
+
+        val metrics = context.resources.displayMetrics
+        val monitor = DisplayMonitorInfo(
+            index = 0,
+            name = "Android Display",
+            width = metrics.widthPixels,
+            height = metrics.heightPixels,
+            isPrimary = true,
+        )
+
+        val friendlyName = runCatching {
+            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        }.getOrNull()?.takeIf { !it.isNullOrBlank() } ?: deviceName
+
+        return ControlMessage.SystemInfoResponse(
+            hostname = friendlyName,
+            distro = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+            osVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            kernelVersion = System.getProperty("os.version") ?: "",
+            cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+            ramUsedBytes = ramUsed,
+            ramTotalBytes = ramTotal,
+            diskUsedBytes = diskUsed,
+            diskTotalBytes = totalBytes,
+            batteryPercent = battery,
+            isCharging = charging,
+            interfaceName = networkLabel,
+            ipAddresses = ipAddresses,
+            uptimeSeconds = android.os.SystemClock.elapsedRealtime() / 1000L,
+            monitors = listOf(monitor),
+            captureBackend = if (isScreenSharing) "MediaProjection / WebRTC H.264" else "Accessibility UI Mirror",
+            inputBackend = if (remoteInputReady) "AccessibilityService Gesture & Key Dispatcher" else "Permission Pending",
+        )
+    }
+
+    fun queryTotalDailyScreenTimeMinutes(context: Context): Int {
+        return queryDailyUsageMinutes(context).values.sum().coerceIn(0, 1440)
     }
 
     fun performFileAction(
@@ -419,6 +605,32 @@ object DeviceManagementHelper {
                     }
                     listFiles(context, parentRel(root, target)) to preview
                 }
+            }
+
+            RemoteFileAction.CREATE_FOLDER -> {
+                val cleanName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (target.exists() && target.isDirectory && cleanName.isNotEmpty() && cleanName != "." && cleanName != "..") {
+                    val newDir = File(target, cleanName)
+                    if (!newDir.exists()) {
+                        runCatching { newDir.mkdirs() }
+                    }
+                }
+                listFiles(context, relFromRoot(root, target)) to null
+            }
+
+            RemoteFileAction.CREATE_NOTE -> {
+                val cleanName = request.argument.orEmpty().substringBefore('\n').trim()
+                    .replace('/', '_').replace('\\', '_')
+                    .ifBlank { "note_${System.currentTimeMillis()}.txt" }
+                val finalName = if (cleanName.endsWith(".txt", ignoreCase = true)) cleanName else "$cleanName.txt"
+                if (target.exists() && target.isDirectory) {
+                    val noteFile = File(target, finalName)
+                    if (!noteFile.exists()) {
+                        val content = request.destinationPath ?: ""
+                        runCatching { noteFile.writeText(content) }
+                    }
+                }
+                listFiles(context, relFromRoot(root, target)) to null
             }
 
             RemoteFileAction.RENAME -> {
@@ -549,6 +761,46 @@ object DeviceManagementHelper {
                     }
                     listFiles(context, parentPath, treeUri.toString()) to preview
                 }
+            }
+
+            RemoteFileAction.CREATE_FOLDER -> {
+                val cleanName = request.argument.orEmpty().trim().replace('/', '_').replace('\\', '_')
+                if (target.isDirectory && cleanName.isNotEmpty()) {
+                    val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+                    runCatching {
+                        DocumentsContract.createDocument(
+                            context.contentResolver,
+                            dirUri,
+                            DocumentsContract.Document.MIME_TYPE_DIR,
+                            cleanName,
+                        )
+                    }
+                }
+                listFiles(context, request.relativePath.trim('/'), treeUri.toString()) to null
+            }
+
+            RemoteFileAction.CREATE_NOTE -> {
+                val cleanName = request.argument.orEmpty().substringBefore('\n').trim()
+                    .replace('/', '_').replace('\\', '_')
+                    .ifBlank { "note_${System.currentTimeMillis()}.txt" }
+                val finalName = if (cleanName.endsWith(".txt", ignoreCase = true)) cleanName else "$cleanName.txt"
+                if (target.isDirectory) {
+                    val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+                    runCatching {
+                        val created = DocumentsContract.createDocument(
+                            context.contentResolver,
+                            dirUri,
+                            "text/plain",
+                            finalName,
+                        )
+                        if (created != null && !request.destinationPath.isNullOrEmpty()) {
+                            context.contentResolver.openOutputStream(created)?.use {
+                                it.write(request.destinationPath.toByteArray(Charsets.UTF_8))
+                            }
+                        }
+                    }
+                }
+                listFiles(context, request.relativePath.trim('/'), treeUri.toString()) to null
             }
 
             RemoteFileAction.RENAME -> {

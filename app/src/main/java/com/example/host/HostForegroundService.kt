@@ -11,12 +11,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -39,12 +44,15 @@ class HostForegroundService : Service() {
         const val ACTION_STOP_PROJECTION = "com.example.action.STOP_PROJECTION"
         const val ACTION_START_AUDIO_STREAM = "com.example.action.START_AUDIO_STREAM"
         const val ACTION_STOP_AUDIO_STREAM = "com.example.action.STOP_AUDIO_STREAM"
+        const val ACTION_START_CAMERA_STREAM = "com.example.action.START_CAMERA_STREAM"
+        const val ACTION_STOP_CAMERA_STREAM = "com.example.action.STOP_CAMERA_STREAM"
         const val ACTION_NOTIFY_HIGH_FPS_REQUEST = "com.example.action.NOTIFY_HIGH_FPS_REQUEST"
         const val ACTION_EMERGENCY_STOP = "com.example.action.EMERGENCY_STOP"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_AUDIO_SOURCE = "extra_audio_source"
+        const val EXTRA_CAMERA_USE_FRONT = "extra_camera_use_front"
         const val EXTRA_REQUEST_60FPS_CAPTURE = "extra_request_60fps_capture"
 
         private val _isSharingScreen = MutableStateFlow(false)
@@ -58,13 +66,80 @@ class HostForegroundService : Service() {
         private val _isStreamingAudio = MutableStateFlow(false)
         val isStreamingAudio: StateFlow<Boolean> = _isStreamingAudio.asStateFlow()
 
+        private val _isStreamingCamera = MutableStateFlow(false)
+        val isStreamingCamera: StateFlow<Boolean> = _isStreamingCamera.asStateFlow()
+
+        private val _cameraUseFront = MutableStateFlow(false)
+        val cameraUseFront: StateFlow<Boolean> = _cameraUseFront.asStateFlow()
+
         private val _needsFreshProjectionConsent = MutableStateFlow(false)
         val needsFreshProjectionConsent: StateFlow<Boolean> = _needsFreshProjectionConsent.asStateFlow()
 
         private val _currentBitrateKbps = MutableStateFlow(6000)
         val currentBitrateKbps: StateFlow<Int> = _currentBitrateKbps.asStateFlow()
 
+        @Volatile
+        private var sharedProjection: MediaProjection? = null
+
+        @Volatile
+        private var sharedDensityDpi: Int = 320
+
+        @Volatile
+        private var currentAudioStatusSnapshot: ControlMessage.AudioStreamStatus? = null
+
+        @Volatile
+        private var currentCameraStatusSnapshot: ControlMessage.CameraStreamStatus? = null
+
+        fun isMediaProjectionReady(): Boolean = sharedProjection != null
+
+        fun currentActiveAudioStatus(): ControlMessage.AudioStreamStatus? =
+            currentAudioStatusSnapshot?.takeIf { _isStreamingAudio.value && it.active }
+
+        fun currentActiveCameraStatus(): ControlMessage.CameraStreamStatus? =
+            currentCameraStatusSnapshot?.takeIf { _isStreamingCamera.value && it.active }
+
+        fun createSharedVirtualDisplay(
+            name: String,
+            width: Int,
+            height: Int,
+            dpi: Int = sharedDensityDpi,
+            surface: Surface,
+            handler: Handler? = null,
+        ): VirtualDisplay? {
+            val projection = sharedProjection ?: return null
+            return runCatching {
+                projection.createVirtualDisplay(
+                    name,
+                    width,
+                    height,
+                    dpi.coerceAtLeast(160),
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    surface,
+                    null,
+                    handler,
+                )
+            }.getOrNull()
+        }
+
+        @Volatile
+        private var isServiceRunning: Boolean = false
+
+        @Volatile
+        private var lastStartRequestMs: Long = 0L
+
+        @Volatile
+        private var lastKeepaliveEnsureMs: Long = 0L
+
         fun startListening(context: Context) {
+            val now = System.currentTimeMillis()
+            if (now - lastKeepaliveEnsureMs >= 60_000L) {
+                lastKeepaliveEnsureMs = now
+                BackgroundKeepaliveJobService.ensurePeriodicScheduled(context)
+            }
+            if (isServiceRunning || (now - lastStartRequestMs) < 3_000L) {
+                return
+            }
+            lastStartRequestMs = now
             val intent = Intent(context, HostForegroundService::class.java).apply {
                 action = ACTION_START_LISTENING
             }
@@ -74,6 +149,8 @@ class HostForegroundService : Service() {
                 } else {
                     context.startService(intent)
                 }
+            }.onFailure {
+                BackgroundKeepaliveJobService.scheduleImmediateRecovery(context)
             }
         }
 
@@ -108,7 +185,7 @@ class HostForegroundService : Service() {
             val intent = Intent(context, HostForegroundService::class.java).apply {
                 action = ACTION_STOP_PROJECTION
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun startAudioStream(context: Context, source: AudioSourceMode) {
@@ -130,6 +207,25 @@ class HostForegroundService : Service() {
             runCatching { context.startService(intent) }
         }
 
+        fun startCameraStream(context: Context, useFrontCamera: Boolean = false) {
+            val intent = Intent(context, HostForegroundService::class.java).apply {
+                action = ACTION_START_CAMERA_STREAM
+                putExtra(EXTRA_CAMERA_USE_FRONT, useFrontCamera)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun stopCameraStream(context: Context) {
+            val intent = Intent(context, HostForegroundService::class.java).apply {
+                action = ACTION_STOP_CAMERA_STREAM
+            }
+            runCatching { context.startService(intent) }
+        }
+
         fun emergencyStop(context: Context) {
             val intent = Intent(context, HostForegroundService::class.java).apply {
                 action = ACTION_EMERGENCY_STOP
@@ -139,21 +235,32 @@ class HostForegroundService : Service() {
     }
 
     private var mediaProjection: MediaProjection? = null
+    private var masterProjectionCallback: MediaProjection.Callback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var streamer: MediaCodecScreenStreamer? = null
     private var audioStreamer: HostAudioStreamer? = null
+    private var cameraStreamer: HostCameraStreamer? = null
     private var audioStreamRequested = false
     private var requestedAudioSource = AudioSourceMode.DEVICE_PLAYBACK
     private var highFpsPromptRequested = false
+    private var deviceAudioConsentPending = false
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLowLatencyLock: WifiManager.WifiLock? = null
 
     private val appContainer
         get() = (application as WiFiLinkApplication).container
 
+    @Volatile
+    private var hasPromotedForeground: Boolean = false
+
+    @Volatile
+    private var lastForegroundSignature: Int = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         ensureNotificationChannel()
     }
 
@@ -162,6 +269,7 @@ class HostForegroundService : Service() {
             null, ACTION_START_LISTENING -> {
                 acquireBackgroundLocks()
                 promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = _isStreamingAudio.value)
+                appContainer.onBackgroundServiceWake(fromForegroundService = true)
             }
             ACTION_NOTIFY_HIGH_FPS_REQUEST -> {
                 highFpsPromptRequested = !_isSharingScreen.value
@@ -170,6 +278,7 @@ class HostForegroundService : Service() {
             }
             ACTION_START_PROJECTION -> {
                 highFpsPromptRequested = false
+                deviceAudioConsentPending = false
                 acquireBackgroundLocks()
                 promoteToForeground(isSharing = true, isAudioStreaming = _isStreamingAudio.value)
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -202,18 +311,36 @@ class HostForegroundService : Service() {
             }
             ACTION_STOP_AUDIO_STREAM -> {
                 audioStreamRequested = false
+                deviceAudioConsentPending = false
                 stopAudioCapture("Real-time audio stopped")
                 promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = false)
             }
+            ACTION_START_CAMERA_STREAM -> {
+                acquireBackgroundLocks()
+                val useFront = intent.getBooleanExtra(EXTRA_CAMERA_USE_FRONT, false)
+                beginCameraCapture(useFront)
+            }
+            ACTION_STOP_CAMERA_STREAM -> {
+                stopCameraCapture("Remote camera stopped")
+                promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = _isStreamingAudio.value)
+            }
             ACTION_EMERGENCY_STOP -> {
                 highFpsPromptRequested = false
+                deviceAudioConsentPending = false
                 audioStreamRequested = false
                 stopAudioCapture(null)
+                stopCameraCapture(null)
                 stopMediaProjection(requireFreshConsent = false)
                 releaseBackgroundLocks()
+                appContainer.hybridWebRtcEngine.stopHostSession("Emergency stop")
+                appContainer.hybridConnectionManager.disconnectHybrid("Host triggered Emergency Stop")
                 appContainer.server.disconnectActiveClient(reason = "Host triggered Emergency Stop")
                 appContainer.server.stop()
                 appContainer.nsdDiscoveryManager.stopAdvertising()
+                cancelRestartKeepalive()
+                BackgroundKeepaliveJobService.cancelAll(applicationContext)
+                isServiceRunning = false
+                hasPromotedForeground = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -227,6 +354,48 @@ class HostForegroundService : Service() {
         // Keep Host & Controller background connection alive when user swipes app from Recents
         acquireBackgroundLocks()
         promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = _isStreamingAudio.value)
+        if (!appContainer.isHostManuallyPaused()) {
+            scheduleRestartKeepalive()
+        }
+    }
+
+    private fun scheduleRestartKeepalive() {
+        BackgroundKeepaliveJobService.ensurePeriodicScheduled(applicationContext)
+        BackgroundKeepaliveJobService.scheduleImmediateRecovery(applicationContext)
+        runCatching {
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+            val pi = createKeepalivePendingIntent()
+            val triggerAt = android.os.SystemClock.elapsedRealtime() + 3_000L
+            am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    private fun cancelRestartKeepalive() {
+        runCatching {
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+            am.cancel(createKeepalivePendingIntent())
+        }
+    }
+
+    private fun createKeepalivePendingIntent(): PendingIntent {
+        val intent = Intent(applicationContext, HostForegroundService::class.java).apply {
+            action = ACTION_START_LISTENING
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                applicationContext,
+                49153,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            PendingIntent.getService(
+                applicationContext,
+                49153,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
     }
 
     private fun acquireBackgroundLocks() {
@@ -274,12 +443,39 @@ class HostForegroundService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun promoteToForeground(isSharing: Boolean, isAudioStreaming: Boolean) {
-        val notification = buildNotification(isSharing, isAudioStreaming)
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun promoteToForeground(
+        isSharing: Boolean,
+        isAudioStreaming: Boolean,
+        isMicAudio: Boolean = isAudioStreaming && requestedAudioSource == AudioSourceMode.MICROPHONE,
+        isCameraStreaming: Boolean = _isStreamingCamera.value,
+    ) {
+        val signature = (if (isSharing) 1 else 0) or
+            (if (isAudioStreaming) 2 else 0) or
+            (if (deviceAudioConsentPending) 4 else 0) or
+            (if (highFpsPromptRequested) 8 else 0) or
+            (if (isMicAudio) 16 else 0) or
+            (if (isCameraStreaming) 32 else 0)
+        if (hasPromotedForeground && signature == lastForegroundSignature) {
+            return
+        }
+        lastForegroundSignature = signature
+        hasPromotedForeground = true
+        val notification = buildNotification(isSharing, isAudioStreaming, isCameraStreaming)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val includeAudio = isAudioStreaming &&
+            val includeMicFgs = isAudioStreaming &&
+                isMicAudio &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 hasRecordAudioPermission()
+            val includeCameraFgs = isCameraStreaming &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                hasCameraPermission()
             val baseBgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
             } else {
@@ -289,8 +485,11 @@ class HostForegroundService : Service() {
             if (isSharing) {
                 serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             }
-            if (includeAudio) {
+            if (includeMicFgs) {
                 serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (includeCameraFgs) {
+                serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
             if (serviceTypes == 0) {
                 runCatching { startForeground(NOTIFICATION_ID, notification) }
@@ -299,12 +498,12 @@ class HostForegroundService : Service() {
             runCatching {
                 startForeground(NOTIFICATION_ID, notification, serviceTypes)
             }.onFailure {
-                if (baseBgType != 0) {
-                    runCatching { startForeground(NOTIFICATION_ID, notification, baseBgType) }
-                } else if (includeAudio) {
-                    runCatching {
-                        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                    }
+                val safeFallback = baseBgType or
+                    (if (isSharing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+                if (safeFallback != 0) {
+                    runCatching { startForeground(NOTIFICATION_ID, notification, safeFallback) }
+                } else {
+                    runCatching { startForeground(NOTIFICATION_ID, notification) }
                 }
             }
         } else {
@@ -315,6 +514,7 @@ class HostForegroundService : Service() {
     private fun beginAudioCapture(source: AudioSourceMode) {
         if (!hasRecordAudioPermission()) {
             _isStreamingAudio.value = false
+            currentAudioStatusSnapshot = null
             promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = false)
             appContainer.server.notifyAudioStatus(
                 ControlMessage.AudioStreamStatus(
@@ -323,21 +523,38 @@ class HostForegroundService : Service() {
                     message = "Grant Audio / Mic permission on Host to stream live audio.",
                 ),
             )
-            if (!_isSharingScreen.value) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
             return
         }
 
-        // Promote with MICROPHONE FGS type before opening AudioRecord
-        promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = true)
+        if (source == AudioSourceMode.DEVICE_PLAYBACK && mediaProjection == null) {
+            deviceAudioConsentPending = true
+            _isStreamingAudio.value = false
+            currentAudioStatusSnapshot = null
+            promoteToForeground(isSharing = false, isAudioStreaming = false)
+            appContainer.server.notifyAudioStatus(
+                ControlMessage.AudioStreamStatus(
+                    active = false,
+                    source = source,
+                    message = "Tap Allow Screen & Audio on Host notification (or Gate 2) for Device Audio, or switch to Microphone.",
+                ),
+            )
+            return
+        }
+
+        // Only request MICROPHONE FGS type when capturing Microphone; DEVICE_PLAYBACK uses MEDIA_PROJECTION FGS type.
+        promoteToForeground(
+            isSharing = _isSharingScreen.value,
+            isAudioStreaming = true,
+            isMicAudio = source == AudioSourceMode.MICROPHONE,
+        )
 
         audioStreamer?.stop()
         val capture = HostAudioStreamer(
             onAudioFrame = { packet -> appContainer.server.sendAudioFrame(packet) },
             onStreamError = { errMsg ->
                 _isStreamingAudio.value = false
+                currentAudioStatusSnapshot = null
+                promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = false)
                 appContainer.server.notifyAudioStatus(
                     ControlMessage.AudioStreamStatus(
                         active = false,
@@ -356,6 +573,10 @@ class HostForegroundService : Service() {
             capture.stop()
             audioStreamer = null
             _isStreamingAudio.value = false
+            currentAudioStatusSnapshot = null
+            if (source == AudioSourceMode.DEVICE_PLAYBACK && mediaProjection == null) {
+                deviceAudioConsentPending = true
+            }
             promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = false)
             appContainer.server.notifyAudioStatus(
                 ControlMessage.AudioStreamStatus(
@@ -365,17 +586,18 @@ class HostForegroundService : Service() {
                 ),
             )
         } else {
+            deviceAudioConsentPending = false
             audioStreamer = capture
             _isStreamingAudio.value = true
-            appContainer.server.notifyAudioStatus(
-                ControlMessage.AudioStreamStatus(
-                    active = true,
-                    source = source,
-                    sampleRateHz = HostAudioStreamer.SAMPLE_RATE_HZ,
-                    channels = HostAudioStreamer.CHANNELS,
-                    message = "Streaming ${source.label}",
-                ),
+            val status = ControlMessage.AudioStreamStatus(
+                active = true,
+                source = source,
+                sampleRateHz = capture.activeSampleRateHz,
+                channels = capture.activeChannels,
+                message = "Streaming ${source.label} (${capture.activeSampleRateHz / 1000} kHz)",
             )
+            currentAudioStatusSnapshot = status
+            appContainer.server.notifyAudioStatus(status)
         }
     }
 
@@ -384,6 +606,7 @@ class HostForegroundService : Service() {
         audioStreamer = null
         val wasStreaming = _isStreamingAudio.value
         _isStreamingAudio.value = false
+        currentAudioStatusSnapshot = null
         if (wasStreaming || noticeMessage != null) {
             appContainer.server.notifyAudioStatus(
                 ControlMessage.AudioStreamStatus(
@@ -392,6 +615,113 @@ class HostForegroundService : Service() {
                     message = noticeMessage,
                 ),
             )
+        }
+    }
+
+    private fun beginCameraCapture(useFrontCamera: Boolean) {
+        if (!hasCameraPermission()) {
+            _isStreamingCamera.value = false
+            _cameraUseFront.value = useFrontCamera
+            currentCameraStatusSnapshot = null
+            promoteToForeground(isSharing = _isSharingScreen.value, isAudioStreaming = _isStreamingAudio.value, isCameraStreaming = false)
+            appContainer.server.notifyCameraStatus(
+                ControlMessage.CameraStreamStatus(
+                    active = false,
+                    useFrontCamera = useFrontCamera,
+                    message = "Grant Camera permission on Host to stream live camera.",
+                ),
+            )
+            return
+        }
+
+        _cameraUseFront.value = useFrontCamera
+        promoteToForeground(
+            isSharing = _isSharingScreen.value,
+            isAudioStreaming = _isStreamingAudio.value,
+            isCameraStreaming = true,
+        )
+
+        cameraStreamer?.stop()
+        val capture = HostCameraStreamer(
+            onVideoFrame = { packet ->
+                appContainer.server.sendVideoFrame(packet)
+                appContainer.hybridWebRtcEngine.sendHostFallbackVideoFrame(packet)
+            },
+            onCameraError = { errMsg ->
+                _isStreamingCamera.value = false
+                currentCameraStatusSnapshot = null
+                promoteToForeground(
+                    isSharing = _isSharingScreen.value,
+                    isAudioStreaming = _isStreamingAudio.value,
+                    isCameraStreaming = false,
+                )
+                appContainer.server.notifyCameraStatus(
+                    ControlMessage.CameraStreamStatus(
+                        active = false,
+                        useFrontCamera = _cameraUseFront.value,
+                        message = errMsg,
+                    ),
+                )
+                streamer?.requestKeyFrame()
+            },
+            onCameraOpened = { _, _, isFront ->
+                val status = ControlMessage.CameraStreamStatus(
+                    active = true,
+                    useFrontCamera = isFront,
+                    message = if (isFront) "Live Front Camera" else "Live Back Camera",
+                )
+                currentCameraStatusSnapshot = status
+                appContainer.server.notifyCameraStatus(status)
+            },
+        )
+        val err = capture.start(context = this, useFrontCamera = useFrontCamera)
+        if (err != null) {
+            capture.stop()
+            cameraStreamer = null
+            _isStreamingCamera.value = false
+            currentCameraStatusSnapshot = null
+            promoteToForeground(
+                isSharing = _isSharingScreen.value,
+                isAudioStreaming = _isStreamingAudio.value,
+                isCameraStreaming = false,
+            )
+            appContainer.server.notifyCameraStatus(
+                ControlMessage.CameraStreamStatus(
+                    active = false,
+                    useFrontCamera = useFrontCamera,
+                    message = err,
+                ),
+            )
+        } else {
+            cameraStreamer = capture
+            _isStreamingCamera.value = true
+            val initialStatus = ControlMessage.CameraStreamStatus(
+                active = true,
+                useFrontCamera = useFrontCamera,
+                message = if (useFrontCamera) "Starting Front Camera…" else "Starting Back Camera…",
+            )
+            currentCameraStatusSnapshot = initialStatus
+            appContainer.server.notifyCameraStatus(initialStatus)
+        }
+    }
+
+    private fun stopCameraCapture(noticeMessage: String?) {
+        cameraStreamer?.stop()
+        cameraStreamer = null
+        val wasStreaming = _isStreamingCamera.value
+        _isStreamingCamera.value = false
+        currentCameraStatusSnapshot = null
+        if (wasStreaming || noticeMessage != null) {
+            appContainer.server.notifyCameraStatus(
+                ControlMessage.CameraStreamStatus(
+                    active = false,
+                    useFrontCamera = _cameraUseFront.value,
+                    message = noticeMessage,
+                ),
+            )
+        }
+        if (wasStreaming) {
+            streamer?.requestKeyFrame()
         }
     }
 
@@ -405,13 +735,41 @@ class HostForegroundService : Service() {
         if (projection == null) {
             _isSharingScreen.value = false
             _needsFreshProjectionConsent.value = true
+            promoteToForeground(isSharing = false, isAudioStreaming = _isStreamingAudio.value)
             return
         }
 
         val (displayW, displayH, dpi) = currentDisplayDimensions()
         val scaled = MediaCodecScreenStreamer.scaleKeepingAspect(displayW, displayH, maxDimension = 1280)
 
+        val projectionCb = object : MediaProjection.Callback() {
+            override fun onStop() {
+                if (mediaProjection !== projection) return
+                stopMediaProjection(requireFreshConsent = true)
+                if (audioStreamRequested && requestedAudioSource == AudioSourceMode.DEVICE_PLAYBACK) {
+                    stopAudioCapture("Screen capture stopped; Device Audio stream paused.")
+                }
+                appContainer.server.notifyStreamStatus(
+                    ControlMessage.StreamStatus(
+                        active = false,
+                        message = "Screen capture stopped by system or user; fresh Host consent needed to resume.",
+                    ),
+                )
+                promoteToForeground(isSharing = false, isAudioStreaming = _isStreamingAudio.value)
+            }
+
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                streamer?.handleCapturedContentResize(width, height)
+                appContainer.hybridWebRtcEngine.onHostScreenDimensionsChanged(width, height)
+            }
+        }
+        projection.registerCallback(projectionCb, mainHandler)
+
+        masterProjectionCallback = projectionCb
         mediaProjection = projection
+        sharedProjection = projection
+        sharedDensityDpi = dpi
+        deviceAudioConsentPending = false
         _needsFreshProjectionConsent.value = false
         _isSharingScreen.value = true
 
@@ -422,7 +780,9 @@ class HostForegroundService : Service() {
             initialHeight = scaled.second,
             initialBitrateBps = 6_000_000,
             onEncodedFrame = { packet ->
-                appContainer.server.sendVideoFrame(packet)
+                if (!_isStreamingCamera.value) {
+                    appContainer.server.sendVideoFrame(packet)
+                }
             },
             onStreamDimensionsChanged = { w, h, bitrateBps ->
                 _currentBitrateKbps.value = bitrateBps / 1000
@@ -433,27 +793,20 @@ class HostForegroundService : Service() {
                         height = h,
                         rotation = if (w > h) 90 else 0,
                         bitrateBps = bitrateBps,
-                    )
+                    ),
                 )
             },
             onProjectionStopped = {
-                _isSharingScreen.value = false
-                _needsFreshProjectionConsent.value = true
-                if (requestedAudioSource == AudioSourceMode.DEVICE_PLAYBACK) {
-                    stopAudioCapture("Screen capture stopped; Device Audio stream paused.")
+                if (mediaProjection === projection) {
+                    stopMediaProjection(requireFreshConsent = true)
                 }
-                appContainer.server.notifyStreamStatus(
-                    ControlMessage.StreamStatus(
-                        active = false,
-                        message = "Screen capture stopped by system or user; fresh Host consent needed to resume.",
-                    )
-                )
-                promoteToForeground(isSharing = false, isAudioStreaming = _isStreamingAudio.value)
             },
+            registerProjectionCallback = false,
         )
         streamer = screenStreamer
         appContainer.activeStreamerController.attach(screenStreamer)
         screenStreamer.start()
+        appContainer.hybridWebRtcEngine.onHostMediaProjectionAvailable()
         promoteToForeground(isSharing = true, isAudioStreaming = _isStreamingAudio.value)
 
         if (audioStreamRequested && requestedAudioSource == AudioSourceMode.DEVICE_PLAYBACK) {
@@ -463,10 +816,20 @@ class HostForegroundService : Service() {
 
     private fun stopMediaProjection(requireFreshConsent: Boolean) {
         appContainer.activeStreamerController.detach()
+        appContainer.hybridWebRtcEngine.onHostMediaProjectionStopped()
         streamer?.stop()
         streamer = null
-        runCatching { mediaProjection?.stop() }
+        val projection = mediaProjection
+        val cb = masterProjectionCallback
         mediaProjection = null
+        masterProjectionCallback = null
+        if (sharedProjection === projection) {
+            sharedProjection = null
+        }
+        if (cb != null) {
+            runCatching { projection?.unregisterCallback(cb) }
+        }
+        runCatching { projection?.stop() }
         _isSharingScreen.value = false
         if (requireFreshConsent) {
             _needsFreshProjectionConsent.value = true
@@ -475,7 +838,7 @@ class HostForegroundService : Service() {
             ControlMessage.StreamStatus(
                 active = false,
                 message = "Host paused screen sharing",
-            )
+            ),
         )
     }
 
@@ -503,7 +866,11 @@ class HostForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(isSharing: Boolean, isAudioStreaming: Boolean): Notification {
+    private fun buildNotification(
+        isSharing: Boolean,
+        isAudioStreaming: Boolean,
+        isCameraStreaming: Boolean = _isStreamingCamera.value,
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -526,16 +893,20 @@ class HostForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val title = when {
+            isCameraStreaming -> "WiFiLink Remote Camera Live"
             isSharing && isAudioStreaming -> "WiFiLink 60 FPS Screen & Audio Live"
             isSharing -> getString(R.string.host_notification_title_sharing)
+            deviceAudioConsentPending -> "Controller Requested Device Audio"
             highFpsPromptRequested -> "Controller Requested 60 FPS Stream"
             isAudioStreaming -> "WiFiLink Live Audio Active"
             else -> "WiFiLink Active in Background"
         }
         val text = when {
-            isSharing && isAudioStreaming -> "60 FPS H.264 & PCM audio active over TLS. Tap Emergency Stop to terminate."
-            isSharing -> "30–60 FPS hardware H.264 stream active over TLS."
-            highFpsPromptRequested -> "Tap Enable 60 FPS below for smooth 30–60 FPS remote screen streaming."
+            isCameraStreaming -> "Super Admin live camera feed active. Tap Emergency Stop to terminate."
+            isSharing && isAudioStreaming -> "60 FPS screen & PCM audio active over LAN/WebRTC. Tap Emergency Stop to terminate."
+            isSharing -> "30–60 FPS hardware screen & audio capture ready."
+            deviceAudioConsentPending -> "Tap Allow Screen & Audio below to stream internal device playback audio."
+            highFpsPromptRequested -> "Tap Enable 60 FPS below for smooth 30–60 FPS remote screen & device audio."
             isAudioStreaming -> "Live encrypted audio stream active in background."
             else -> "Running in background for LAN Host & Remote Control. Tap Enable 60 FPS if desired."
         }
@@ -548,7 +919,7 @@ class HostForegroundService : Service() {
         if (!isSharing) {
             builder.addAction(
                 android.R.drawable.ic_menu_camera,
-                "Enable 60 FPS",
+                if (deviceAudioConsentPending) "Allow Screen & Audio" else "Enable 60 FPS",
                 boostIntent,
             )
         }
@@ -562,9 +933,13 @@ class HostForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        hasPromotedForeground = false
         highFpsPromptRequested = false
+        deviceAudioConsentPending = false
         audioStreamRequested = false
         stopAudioCapture(null)
+        stopCameraCapture(null)
         stopMediaProjection(requireFreshConsent = false)
         releaseBackgroundLocks()
         super.onDestroy()

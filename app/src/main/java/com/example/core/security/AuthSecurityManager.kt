@@ -61,6 +61,40 @@ class AuthSecurityManager {
         return MessageDigest.isEqual(actual, expected)
     }
 
+    /**
+     * Verifies the Online Parent Pass using PBKDF2-HMAC-SHA256 + constant-time comparison.
+     */
+    fun verifyOnlineParentPass(pass: String): Boolean {
+        val normalized = pass.trim()
+        if (normalized.isEmpty()) return false
+        val salt = decodeB64(ONLINE_PARENT_PASS_SALT_B64)
+        val expected = decodeB64(ONLINE_PARENT_PASS_DIGEST_B64)
+        val chars = normalized.toCharArray()
+        val actual = try {
+            pbkdf2(chars, salt, PBKDF2_ITERATIONS, HASH_BITS)
+        } finally {
+            chars.fill('\u0000')
+        }
+        return MessageDigest.isEqual(actual, expected)
+    }
+
+    /**
+     * Verifies the Super Admin unlock password using PBKDF2-HMAC-SHA256 + constant-time comparison.
+     */
+    fun verifySuperAdminPassword(password: String): Boolean {
+        val normalized = password.trim()
+        if (normalized.isEmpty()) return false
+        val salt = decodeB64(SUPER_ADMIN_SALT_B64)
+        val expected = decodeB64(SUPER_ADMIN_DIGEST_B64)
+        val chars = normalized.toCharArray()
+        val actual = try {
+            pbkdf2(chars, salt, PBKDF2_ITERATIONS, HASH_BITS)
+        } finally {
+            chars.fill('\u0000')
+        }
+        return MessageDigest.isEqual(actual, expected)
+    }
+
     fun sealSessionPayload(plaintext: String): String =
         sealEncryptedBlob(plaintext, SESSION_KEY_ALIAS)
 
@@ -154,5 +188,13 @@ class AuthSecurityManager {
         // Salted PBKDF2-HMAC-SHA256 commitment for the Advanced registration gate code
         private const val ACTIVATION_SALT_B64 = "V2lGaUxpbmtBZHYyMDI2IQ=="
         private const val ACTIVATION_DIGEST_B64 = "T57UZLTa8r4XMTLjR15TCkKqq4e8Me0051ReAip1zcY="
+
+        // Salted PBKDF2-HMAC-SHA256 commitment for the Online Parent Pass
+        private const val ONLINE_PARENT_PASS_SALT_B64 = "V2lGaUxpbmtPbmxpbmVQYXJlbnQyMDI2"
+        private const val ONLINE_PARENT_PASS_DIGEST_B64 = "g0Yzvy+1+JcWowO9j3yxMMfQOb2TKpnLQuBELcLewxg="
+
+        // Salted PBKDF2-HMAC-SHA256 commitment for the Super Admin unlock password
+        private const val SUPER_ADMIN_SALT_B64 = "V2lGaUxpbmtTdXBlckFkbWluU2FsdDIwMjY="
+        private const val SUPER_ADMIN_DIGEST_B64 = "0F95bCUodcP1Z812ueSaQfi0qy/ZHXQOh4LWgf/9AJU="
     }
 }
